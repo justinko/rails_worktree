@@ -45,8 +45,6 @@ module RailsWorktree
 
     # Appends the worktree identity to cookie names in linked development checkouts.
     def suffixed(name)
-      return "#{name}_preview" if Rails.env.test?
-
       Rails.env.development? && current ? "#{name}_#{identity}" : name
     end
 
