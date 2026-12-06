@@ -9,7 +9,7 @@ Codex creates it.
   The main checkout keeps the usual names. Connection URLs that point a worktree at another
   checkout's database fail at boot.
 - **Cookies**: in linked development checkouts, the session cookie key and any cookie name passed
-  through `RailsWorktree.suffixed` get the identity appended.
+  through `RailsWorktree.suffixed` get the identity appended. Tests use the original cookie name.
 - **URLs**: `bin/dev` runs Rails through [Portless](https://portless.sh), giving
   `https://<name>.localhost` for the main checkout and `https://<identity>.<name>.localhost` for
   worktrees. Development sets `config.hosts`, mailer and route URL options from it.
