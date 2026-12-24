@@ -52,13 +52,63 @@ class DatabaseClonerTest < Minitest::Test
   def test_busy_source_uses_live_dump_without_pruning
     enable_cloning(prune: false)
     create(@source, token: "busy")
-    connection(@source) do |client|
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do |client|
       output = run_ok(@linked, "--agent-hook")
+      assert_includes output, "active connections (main console)"
       assert_includes output, "pg_dump/pg_restore"
       assert_equal "busy", token(@target)
       assert_equal "busy", client.exec("SELECT token FROM resources").getvalue(0, 0)
     end
     assert_empty run_ok(@linked, "--agent-hook")
+  end
+
+  def test_clone_on_busy_fail_lists_sessions_keeps_existing_and_guards_reset
+    enable_cloning(options: "clone_on_busy: fail")
+    create(@source, token: "busy")
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "puma") do
+      PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do
+        assert_failure(/#{@source} is in use by main console, puma/)
+      end
+    end
+    refute_includes names, @target
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    assert_includes run_ok(@linked, "--skip-server", env:), "Copied #{@source}"
+    assert_equal "detached", token(@target)
+
+    # An existing destination is kept even while the source is busy, while --reset refuses before dropping.
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do
+      assert_includes run_ok(@linked, "--skip-server", env:), "Keeping existing #{@target}"
+      out, status = run_app(@linked, "--reset", "--skip-server", env:)
+      refute status.success?, out
+      assert_match(/#{@source} is in use by main console/, out)
+    end
+    assert_includes names, @target
+    assert_equal "detached", token(@target)
+    refute_includes File.read(@events), "detached"
+
+    run_ok(@linked, "--reset", "--skip-server", env:)
+    assert_equal "detached", token(@target)
+    assert_includes File.read(@events), "detached"
+  end
+
+  def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
+    enable_cloning("primary, queue", prune: false, options: "clone_on_busy: fail")
+    queue = database("development_queue", nil)
+    create(@source, token: "main")
+    create(queue, token: "jobs")
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: queue, application_name: "job worker") do
+      assert_failure(/#{queue} is in use by job worker/)
+    end
+    refute_includes names, @target
+    refute_includes names, database("development_queue")
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    run_ok(@linked, "--skip-server")
+    assert_equal "main", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
   end
 
   def test_autovacuum_worker_does_not_block_template_copy_verification_or_archive
@@ -67,7 +117,7 @@ class DatabaseClonerTest < Minitest::Test
     @admin = connection("postgres")
     write_app(@main)
     write_app(@linked)
-    enable_cloning
+    enable_cloning(options: "clone_on_busy: fail")
 
     create(@source, token: "main")
     start_autovacuum(@source)
@@ -110,12 +160,17 @@ class DatabaseClonerTest < Minitest::Test
       File.write(yaml, File.read(yaml).sub("username: rw_test", "username: #{role}"))
     end
 
-    connection(@source) do
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "") do
       PG.connect(host: @socket, hostaddr: "", user: role, port: 5432, dbname: "postgres") do |db|
         types = db.exec_params("SELECT backend_type FROM pg_catalog.pg_stat_activity WHERE datname = $1", [@source]).column_values(0)
         assert_equal [nil], types
       end
+      enable_cloning(options: "clone_on_busy: fail")
+      assert_failure(/#{@source} is in use by unknown session/)
+      refute_includes names, @target
+      enable_cloning
       output = run_ok(@linked, "--skip-server")
+      assert_includes output, "active connections (unknown session)"
       assert_includes output, "pg_dump/pg_restore"
       assert_equal "restricted", token(@target)
     end
@@ -517,13 +572,14 @@ class DatabaseClonerTest < Minitest::Test
       assert_match pattern, out
     end
 
-    def enable_cloning(roles = "primary", prune: true)
+    def enable_cloning(roles = "primary", prune: true, options: nil)
       File.write(File.join(@linked, "config/worktree.yml"), <<~YAML)
         name: #{@app}
         prune: #{prune}
         databases: [queue, cable]
         database_strategy: clone
         clone_roles: [#{roles}]
+        #{options}
       YAML
     end
 

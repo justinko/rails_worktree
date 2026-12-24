@@ -10,6 +10,13 @@ module Railtree
     def run(validate_only: false)
       original = ActiveRecord::Base.connection_db_config
       roles = selected_roles
+      if !validate_only && Railtree.config.clone_on_busy == "fail"
+        roles.each do |role|
+          @config = role.configuration_hash
+          check_idle_source!(role)
+        end
+        ActiveRecord::Base.establish_connection(original) if original
+      end
       @server = Databases.new(Railtree.identity).register_setup if Railtree.config.prune? && !validate_only
       roles.each do |role|
         @config = role.configuration_hash
@@ -56,7 +63,11 @@ module Railtree
             puts "Keeping existing #{target}"
             return
           end
-          database(connection, source)&.fetch("oid")
+          info = database(connection, source)
+          if info && validate_only && Railtree.config.clone_on_busy == "fail" && !info["sessions"].zero?
+            refuse_busy!(connection, source, info.fetch("oid"))
+          end
+          info&.fetch("oid")
         end
         unless source_oid
           puts "#{source} is missing. Rails will prepare #{target} normally."
@@ -70,17 +81,23 @@ module Railtree
         strategy = temporary_oid = nil
         temporary = "railtree_clone_#{SecureRandom.hex(12)}"
         connect("postgres") do |connection|
-          info = database(connection, source)
-          raise Error, "Database changed for #{source}" unless info && info["oid"] == source_oid
+          state = wait_until_idle(connection, source, source_oid)
+          raise Error, "Database changed for #{source}" if state == :changed
+          refuse_busy!(connection, source, source_oid) if state == :busy && Railtree.config.clone_on_busy == "fail"
 
           # Defer Ctrl-C until we know which database this process created.
           Thread.handle_interrupt(Interrupt => :never) do
-            strategy = template_copy(connection, source, temporary) if info["sessions"].zero?
-            create_restore_database(connection, source_oid, temporary) unless strategy
-            temporary_oid = database(connection, temporary).fetch("oid")
+            strategy = template_copy(connection, source, temporary) if state == :idle
+            if strategy || Railtree.config.clone_on_busy == "dump"
+              create_restore_database(connection, source_oid, temporary) unless strategy
+              temporary_oid = database(connection, temporary).fetch("oid")
+            end
           end
+          refuse_busy!(connection, source, source_oid) unless strategy || Railtree.config.clone_on_busy == "dump"
           unless strategy
-            puts "#{source} has active connections. Copying with pg_dump and pg_restore."
+            clients = active_clients(connection, source_oid)
+            details = clients.any? ? " (#{clients.join(", ")})" : ""
+            puts "#{source} has active connections#{details}. Copying with pg_dump and pg_restore."
             dump_and_restore(connection, source, temporary)
           end
         end
@@ -108,6 +125,31 @@ module Railtree
             connection.drop_database(temporary)
           end
         end
+      end
+
+      def check_idle_source!(role)
+        source = Railtree.config.database("development", role.name)
+        connect("postgres") do |connection|
+          next if database(connection, role.database)
+          info = database(connection, source)
+          refuse_busy!(connection, source, info.fetch("oid")) if info && !info["sessions"].zero?
+        end
+      end
+
+      def active_clients(connection, source_oid)
+        connection.select_values(<<~SQL)
+          SELECT DISTINCT COALESCE(NULLIF(application_name, ''), backend_type, 'unknown session')
+          FROM pg_catalog.pg_stat_activity
+          WHERE datid = #{connection.quote(source_oid)}
+            AND backend_type IS DISTINCT FROM 'autovacuum worker'
+          ORDER BY 1
+        SQL
+      end
+
+      def refuse_busy!(connection, source, source_oid)
+        clients = active_clients(connection, source_oid)
+        by = clients.any? ? " by #{clients.join(", ")}" : ""
+        raise Error, "#{source} is in use#{by}. Close those sessions and retry."
       end
 
       def verify_schema!(role, source, metadata, connection)

@@ -53,11 +53,25 @@ class SetupTest < Minitest::Test
     [ { "database" => false }, { "setup_command" => ["bin/custom"] }, { "external_databases" => ["primary"] },
       { "databases" => ["cache"], "external_databases" => ["cache"] },
       { "prune" => true, "clone_roles" => ["queue"] }, { "clone_roles" => true },
-      { "clone_roles" => [""] } ].each do |override|
+      { "clone_roles" => [""] }, { "clone_on_busy" => "never" },
+      { "clone_on_busy" => false }, { "clone_on_busy" => nil } ].each do |override|
       assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings.merge(override)) }
+    end
+    [ {}, { "database_strategy" => "fresh" }, { "database_strategy" => "seeded" } ].each do |base|
+      assert_raises(Railtree::Error) do
+        Railtree::Config.new(@linked, { "name" => "app", "clone_on_busy" => "fail" }.merge(base))
+      end
     end
     assert_raises(Railtree::Error) do
       Railtree::Config.new(@linked, "name" => "app", "databases" => ["cache"], "external_databases" => ["cache"])
+    end
+
+    prepare(@linked, "database_strategy" => "clone", "clone_on_busy" => "fail")
+    assert_equal "fail", Railtree::Config.load(@linked).clone_on_busy
+    %w[fresh seeded].each do |strategy|
+      overridden = Railtree::Config.load(@linked, strategy:)
+      assert_equal strategy, overridden.database_strategy
+      assert_equal "dump", overridden.clone_on_busy
     end
   end
 

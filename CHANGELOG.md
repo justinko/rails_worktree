@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Set `clone_on_busy: fail` with `database_strategy: clone` to stop setup and
+  list connected sessions instead of falling back to `pg_dump` and `pg_restore`
+  when a clone source is in use, and include connected session names in the
+  default fallback message. Wait briefly for Railtree's own verification
+  connection to disconnect from the source before treating it as busy. Thanks
+  to [Janko Marohnić](https://github.com/janko) for proposing the feature in
+  [PR #11](https://github.com/justinko/railtree/pull/11).
 - Skip roles confirmed in `external_databases` during PostgreSQL worktree
   cleanup so apps with external roles or a shared-primary cache role can enable
   pruning. Thanks to [Janko Marohnić](https://github.com/janko) for

@@ -14,6 +14,18 @@ class DatabaseDisconnectTest < Minitest::Test
       verify_temporary!(nil, "example_copy", 42)
     end
 
+    def wait
+      wait_until_idle(nil, "example_source", 42)
+    end
+
+    def refuse(clients)
+      connection = Struct.new(:clients) do
+        def quote(value) = value.to_s
+        def select_values(_sql) = clients
+      end.new(clients)
+      refuse_busy!(connection, "example_source", 42)
+    end
+
     private
       def sleep(seconds)
         @delays << seconds
@@ -31,6 +43,34 @@ class DatabaseDisconnectTest < Minitest::Test
     cloner = Cloner.new(BUSY, BUSY, READY)
     cloner.verify
     assert_equal [0.025, 0.025], cloner.delays
+  end
+
+  def test_wait_until_idle_reports_idle_busy_and_changed
+    idle = Cloner.new(READY)
+    assert_equal :idle, idle.wait
+    assert_empty idle.delays
+
+    clearing = Cloner.new(BUSY, READY)
+    assert_equal :idle, clearing.wait
+    assert_equal [0.025], clearing.delays
+
+    busy = Cloner.new(BUSY)
+    assert_equal :busy, busy.wait
+    assert_equal 20, busy.delays.length
+
+    [nil, READY.merge("oid" => 43)].each do |changed|
+      cloner = Cloner.new(BUSY, changed, READY)
+      assert_equal :changed, cloner.wait
+      assert_equal 1, cloner.delays.length
+    end
+  end
+
+  def test_refuse_busy_handles_named_and_empty_client_lists
+    error = assert_raises(Railtree::Error) { Cloner.new.refuse(["main console", "puma"]) }
+    assert_equal "example_source is in use by main console, puma. Close those sessions and retry.", error.message
+
+    error = assert_raises(Railtree::Error) { Cloner.new.refuse([]) }
+    assert_equal "example_source is in use. Close those sessions and retry.", error.message
   end
 
   def test_a_persistent_session_blocks_publication
