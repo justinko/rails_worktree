@@ -21,22 +21,28 @@ module Railtree
 
       def database(connection, name)
         row = connection.select_one(<<~SQL)
-          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned, pg_stat_get_db_numbackends(oid) AS sessions
-          FROM pg_database WHERE datname = #{connection.quote(name)}
+          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned,
+                 #{active_sessions_sql} AS sessions
+          FROM pg_catalog.pg_database d WHERE datname = #{connection.quote(name)}
         SQL
         raise Error, "Another user owns #{name}" if row && !row["owned"]
         row
       end
 
-      def verify_temporary!(connection, name, oid)
-        # The backend that verified the copy can still be disconnecting.
+      def wait_until_idle(connection, name, oid)
+        # A backend that just verified this database can still be disconnecting.
         # Wait only for the same owned database. Never terminate sessions.
         0.upto(20) do |attempt|
           info = database(connection, name)
-          break unless info && info["oid"] == oid
-          return if info["sessions"].zero?
+          return :changed unless info && info["oid"] == oid
+          return :idle if info["sessions"].zero?
           sleep 0.025 if attempt < 20
         end
+        :busy
+      end
+
+      def verify_temporary!(connection, name, oid)
+        return if wait_until_idle(connection, name, oid) == :idle
         raise Error, "Cannot verify temporary database #{name}. Review it manually."
       end
 
@@ -47,7 +53,7 @@ module Railtree
         # the message text when the server uses untranslated diagnostics.
         if !connection.select_value("SELECT 1 FROM pg_settings WHERE name = 'file_copy_method' AND 'clone' = ANY(enumvals)")
           reason = "clone unavailable"
-        elsif !%w[C POSIX].include?(connection.select_value("SHOW lc_messages"))
+        elsif !untranslated_messages?(connection)
           reason = "localized diagnostics"
         else
           connection.execute("SET file_copy_method = clone")
@@ -66,6 +72,17 @@ module Railtree
         # A session can connect between our inventory and CREATE DATABASE.
         raise unless error.cause.is_a?(PG::ObjectInUse)
         nil
+      end
+
+      # Most servers translate messages by default. Changing that for this
+      # session needs a superuser or a granted SET privilege.
+      def untranslated_messages?(connection)
+        return true if %w[C POSIX].include?(connection.select_value("SHOW lc_messages"))
+        connection.execute("SET lc_messages = 'C'")
+        true
+      rescue ActiveRecord::StatementInvalid => error
+        raise unless error.cause.is_a?(PG::InsufficientPrivilege)
+        false
       end
 
       # PostgreSQL reports ENOTSUP from clone_file as an internal error.

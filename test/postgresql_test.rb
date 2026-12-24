@@ -120,6 +120,116 @@ class PostgreSQLTest < Minitest::Test
     assert_includes names, database("development")
   end
 
+  def test_external_roles_do_not_prevent_cleanup
+    [ @main, @linked ].each do |path|
+      File.write(File.join(path, "config/worktree.yml"), "external_databases: [cache, catalog]\n", mode: "a")
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, File.read(yaml).sub("\ntest:\n", <<~'ROLES'.gsub(/^/, "  ").prepend("\n") + "test:\n"))
+        cache:
+          <<: *default
+          database: <%= Railtree.database("development") %>
+          database_tasks: false
+        catalog:
+          adapter: postgresql
+          host: catalog.invalid
+          database: catalog
+          database_tasks: false
+      ROLES
+    end
+    run_ok(@linked, "--skip-server")
+    assert_includes names, database("development")
+    run_ok(@linked, "archive")
+    assert_empty names.grep(/\A#{database("")}/)
+
+    run_ok(@linked, "--skip-server")
+    remove_linked
+    run_ok(@main, "prune")
+    assert_empty names.grep(/\A#{database("")}/)
+  end
+
+  def test_cleanup_guards_replicas_active_sessions_and_reset_with_external_roles
+    [ @main, @linked ].each do |path|
+      File.write(File.join(path, "config/worktree.yml"),
+        "name: #{@app}\nprune: true\ndatabases: [queue, cable]\nexternal_databases: [cache, catalog]\ndatabase_strategy: clone\n")
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, <<~YAML)
+        default: &default
+          adapter: postgresql
+          host: #{@socket}
+          port: 5432
+          username: rw_test
+        development:
+          primary:
+            <<: *default
+            database: <%= Railtree.database("development") %>
+          queue:
+            <<: *default
+            database: <%= Railtree.database("development", "queue") %>
+            migrations_paths: db/queue_migrate
+          cable:
+            <<: *default
+            database: <%= Railtree.database("development", "cable") %>
+            migrations_paths: db/cable_migrate
+          cache:
+            <<: *default
+            database: <%= Railtree.database("development") %>
+            database_tasks: false
+          catalog:
+            adapter: postgresql
+            host: catalog.invalid
+            database: catalog
+            database_tasks: false
+        test:
+          primary:
+            <<: *default
+            database: <%= Railtree.database("test") %>
+          catalog:
+            adapter: postgresql
+            host: catalog.invalid
+            database: catalog
+            database_tasks: false
+        production:
+          <<: *default
+          database: #{@app}_production
+      YAML
+    end
+    create(database("development", nil), token: "main")
+    run_ok(@linked, "--skip-server")
+    assert_includes names, database("development")
+
+    connection(database("development")) do
+      assert_failure(/Active connections/, @linked, "archive")
+    end
+    assert_includes names, database("development")
+
+    run_ok(@linked, "--reset", "--skip-server")
+    assert_includes names, database("development")
+
+    # A replica still fails cleanup even if listed in external_databases.
+    worktree_yml = File.join(@linked, "config/worktree.yml")
+    database_yml = File.join(@linked, "config/database.yml")
+    original_worktree = File.read(worktree_yml)
+    original_database = File.read(database_yml)
+    File.write(worktree_yml, original_worktree.sub("[cache, catalog]", "[cache, catalog, reader]"))
+    File.write(database_yml, original_database.sub("\ntest:\n", <<~'REPLICA'.gsub(/^/, "  ").prepend("\n") + "test:\n"))
+      reader:
+        <<: *default
+        database: <%= Railtree.database("development") %>
+        replica: true
+    REPLICA
+    assert_failure(/Unexpected development database for reader/, @linked, "archive")
+
+    # An external role with database_tasks enabled is not skipped by cleanup.
+    File.write(worktree_yml, original_worktree)
+    File.write(database_yml, original_database.sub("database: <%= Railtree.database(\"development\") %>\n    database_tasks: false",
+      "database: <%= Railtree.database(\"development\") %>\n    database_tasks: true"))
+    assert_failure(/Unexpected development database for cache/, @linked, "archive")
+
+    File.write(database_yml, original_database)
+    run_ok(@linked, "archive")
+    assert_empty names.grep(/\A#{database("")}/)
+  end
+
   def test_discovered_checkout_requires_setup_before_cleanup
     @registry.run("prune")
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")

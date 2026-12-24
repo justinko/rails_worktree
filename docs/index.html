@@ -180,7 +180,7 @@ queue_name = "shop_#{tree}_default"</code></pre>
         <p>For local PostgreSQL, add <code>--database-strategy=clone</code> to the install command or put this in <code>config/worktree.yml</code> for an existing app.</p>
         <pre class="snippet"><code>database_strategy: clone</code></pre>
         <p>Railtree copies the main development database before running the new worktree’s migrations. It leaves existing databases alone and prepares test databases separately.</p>
-        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, Railtree streams <code>pg_dump</code> into <code>pg_restore</code> so you can keep working. Allow space for a full copy.</p>
+        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, setup stops and lists the active sessions so large databases don’t fall back to a slow dump; set <code>clone_on_busy: dump</code> to stream <code>pg_dump</code> into <code>pg_restore</code> instead. Allow space for a full copy.</p>
         <p>If you use <a href="https://github.com/justinko/railtree#postgresql-cleanup">database cleanup</a>, review <code>prepare_primary_clone</code> before copying records that refer to shared resources.</p>
       </div>
     </section>

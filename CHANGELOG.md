@@ -5,6 +5,24 @@
 - Use `bin/worktree with-database-urls` to point a single Rails console or
   runner at another database. Thanks to [Janko Marohnić](https://github.com/janko)
   for proposing the use case in [PR #9](https://github.com/justinko/railtree/pull/9).
+- Stop setup and list connected sessions by default when a `database_strategy: clone`
+  source is in use (`clone_on_busy: fail`), instead of silently falling back to
+  a slow `pg_dump` and `pg_restore`. Set `clone_on_busy: dump` to opt into live
+  dumps (which now also report the connected session names). Wait briefly for
+  Railtree's own verification connection to disconnect from the source before
+  treating it as busy. Thanks to [Janko Marohnić](https://github.com/janko) for
+  proposing the feature in [PR #11](https://github.com/justinko/railtree/pull/11).
+- Skip roles confirmed in `external_databases` during PostgreSQL worktree
+  cleanup so apps with external roles or a shared-primary cache role can enable
+  pruning. Thanks to [Janko Marohnić](https://github.com/janko) for
+  [PR #13](https://github.com/justinko/railtree/pull/13).
+- Switch `lc_messages` to `C` for PostgreSQL copy sessions when permitted so
+  copy-on-write cloning works on servers with localized default diagnostics.
+  Thanks to [Janko Marohnić](https://github.com/janko) for
+  [PR #12](https://github.com/justinko/railtree/pull/12).
+- Ignore PostgreSQL autovacuum workers when checking whether a database is in
+  use during cloning, seeded template operations, and worktree cleanup. Thanks to
+  [Janko Marohnić](https://github.com/janko) for [PR #10](https://github.com/justinko/railtree/pull/10).
 - Read the checkout's port with `Railtree::Server.port` before Rails boots.
   Requiring `railtree/server` or `railtree/setup` early now lets Rails load
   the Railtie later in the same process. Thanks to

@@ -151,7 +151,7 @@ class DatabaseUrlsTest < Minitest::Test
     env = { "QUEUE_DATABASE_URL" => @url, "CABLE_DATABASE_URL" => @url }
     command = [@linked, COMMAND, "--roles=queue,cable", "runner"]
     reject(/Confirm unmanaged/, *command, CURRENT, env:)
-    File.open(settings, "a") { |f| f.puts "external_databases: [queue]" }
+    File.write(settings, File.read(settings).sub("[queue, cable]", "[cable]") + "external_databases: [queue]\n")
     run_ok(*command, <<~'APP', env:)
       configs = ActiveRecord::Base.configurations
       abort unless configs.configs_for(env_name: "development").map(&:name) == ["primary"]

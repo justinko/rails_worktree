@@ -35,6 +35,14 @@ module Railtree
         [target, oid, connection.select_value("SELECT current_schemas(false)::text")].join(":")
       end
 
+      # PostgreSQL stops autovacuum workers itself before copying, renaming or
+      # dropping a database, so only other sessions make one busy. A user who
+      # may not see a session's type sees NULL and still counts it.
+      def active_sessions_sql(oid = "d.oid")
+        "(SELECT count(*) FROM pg_catalog.pg_stat_activity " \
+          "WHERE datid = #{oid} AND backend_type IS DISTINCT FROM 'autovacuum worker')"
+      end
+
       def verify_environment!(name, oid, environment = environment_for(name))
         connect(name) do |connection|
           actual = connection.select_value("SELECT oid FROM pg_database WHERE datname = current_database()")

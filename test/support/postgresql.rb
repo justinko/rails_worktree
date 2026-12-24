@@ -8,7 +8,7 @@ module PostgreSQL
     @socket ||= start_cluster
   end
 
-  def self.start_cluster
+  def self.start_cluster(options: "")
     bin = ENV.fetch("RAILTREE_PG_BIN") { IO.popen([ "pg_config", "--bindir" ], &:read).strip }
     initdb = File.join(bin, "initdb")
     return unless File.executable?(initdb)
@@ -19,7 +19,7 @@ module PostgreSQL
     system(initdb, "-D", data, "-U", "rw_test", "--auth-local=trust", "--auth-host=reject",
       "--no-locale", "-E", "UTF8", out: File::NULL, exception: true)
     system(control, "-D", data, "-l", File.join(directory, "server.log"), "-w", "start",
-      "-o", "-F -k #{directory} -p 5432 -c listen_addresses=''", out: File::NULL, exception: true)
+      "-o", "-F -k #{directory} -p 5432 -c listen_addresses='' #{options}".strip, out: File::NULL, exception: true)
     Minitest.after_run do
       system(control, "-D", data, "-w", "stop", out: File::NULL, exception: true)
       FileUtils.remove_entry(directory)
