@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use `bin/worktree with-database-urls` to point a single Rails console or
+  runner at another database. Thanks to [Janko Marohnić](https://github.com/janko)
+  for proposing the use case in [PR #9](https://github.com/justinko/railtree/pull/9).
 - Stop setup and list connected sessions by default when a `database_strategy: clone`
   source is in use (`clone_on_busy: fail`), instead of silently falling back to
   a slow `pg_dump` and `pg_restore`. Set `clone_on_busy: dump` to opt into live

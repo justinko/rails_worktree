@@ -45,7 +45,15 @@ class GeneratedAppTest < Minitest::Test
     port, route_port, database = JSON.parse(output.lines.last)
     assert_includes setup, "App URL: http://localhost:#{port}"
     assert_equal port.to_i, route_port
-    assert_equal "main_#{Railtree::GitWorktree.new(@linked).identity}_development", database
+    identity = Railtree::GitWorktree.new(@linked).identity
+    assert_equal "main_#{identity}_development", database
+    @env["PRIMARY_DATABASE_URL"] = "postgresql:///main_#{identity}_test"
+    output = run_ok(@linked, "bin/worktree", "with-database-urls", "runner", <<~'RUBY')
+      puts JSON.generate([ActiveRecord::Base.connection.current_database, Rails.env,
+        Rails.application.routes.default_url_options.fetch(:port), Railtree.suffixed(:session_id)])
+    RUBY
+    @env.delete("PRIMARY_DATABASE_URL")
+    assert_equal ["main_#{identity}_test", "development", route_port, "session_id_#{identity}"], JSON.parse(output.lines.last)
     check_server_databases
   end
 
@@ -86,6 +94,18 @@ class GeneratedAppTest < Minitest::Test
       refute_includes @install_output, "PostgreSQL detected"
       prepare
       check_server_databases
+      @env["RAILS_ENV"] = "development"
+      @env["DATABASE_URL"] = "trilogy://replica.example.test/reporting"
+      # Inspect the adapter inputs without contacting a network server.
+      run_ok(@linked, "bin/worktree", "with-database-urls", "runner", <<~'RUBY')
+        config = ActiveRecord::Base.connection_db_config.configuration_hash
+        abort unless config[:host] == "replica.example.test" && !config[:socket]
+        abort unless ActiveRecord::Base.configurations.configs_for(env_name: "test").first.configuration_hash[:socket]
+      RUBY
+      target = "main_#{Railtree::GitWorktree.new(@linked).identity}_test"
+      @env["DATABASE_URL"] = "trilogy:///#{target}"
+      output = run_ok(@linked, "bin/worktree", "with-database-urls", "runner", "puts ActiveRecord::Base.connection.current_database")
+      assert_equal target, output.lines.last.strip
     end
   end
 

@@ -10,6 +10,7 @@ end
 require_relative "git_worktree"
 require_relative "portless"
 require_relative "config"
+require_relative "database_urls"
 
 module Railtree
   class << self

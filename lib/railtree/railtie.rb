@@ -23,6 +23,21 @@ module Railtree
       app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
     end
 
+    config.before_configuration do |application|
+      if DatabaseUrls.current && !ISOLATED_ENVIRONMENTS.include?(Rails.env)
+        raise Error, "Database URL overrides require development or test"
+      end
+      next unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && defined?(ActiveRecord::Railtie)
+      next unless ENV.keys.any? { |key| key.end_with?("DATABASE_URL") }
+      next unless application.config.root.join(Config::FILE).file? && Railtree.current && Railtree.config.database?
+
+      # Base first resolves an empty configuration, before Rails supplies
+      # the application's roles. Only the primary URL applies at that point.
+      require_relative "database_configuration"
+      DatabaseConfiguration.resolve({})
+      application.config.extend(DatabaseTaskConfiguration)
+    end
+
     # A Railtie depending on a Rails finisher pulls the main autoloader ahead
     # of config/initializers. Register this on the application, after its engines.
     config.before_configuration do |application|
@@ -42,11 +57,14 @@ module Railtree
       if Railtree.current && defined?(ActiveRecord::Railtie) && Rails.root.join(Config::FILE).file? && Railtree.config.database?
         require_relative "database_configuration"
         app.config.extend(DatabaseConfiguration)
+      elsif DatabaseUrls.current
+        raise Error, "Database URL overrides require a linked checkout with Active Record isolation"
       end
     end
 
     # Use the Rails processes already started by bin/setup and test preparation.
     rake_tasks do
+      DatabaseUrls.require_isolation!
       next unless ENV["RAILTREE_SETUP"]
 
       require_relative "setup"

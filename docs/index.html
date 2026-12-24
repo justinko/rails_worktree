@@ -207,6 +207,10 @@ queue_name = "shop_#{tree}_default"</code></pre>
           <p>Railtree adds a worktree identifier to PostgreSQL and MySQL database names. SQLite files stay inside each checkout. For multiple databases and shared connections, see <a href="https://github.com/justinko/railtree#database-isolation">database isolation</a>.</p>
         </details>
         <details>
+          <summary>Can I use a scratch database for one command?</summary>
+          <p>In a linked worktree, run <code>DATABASE_URL=postgresql://localhost/scratch bin/worktree with-database-urls console</code>. The next command uses normal isolation. You can also <a href="https://github.com/justinko/railtree#use-another-database-for-one-command">select named roles or run a Rails runner script</a>. Use read-only credentials for reporting.</p>
+        </details>
+        <details>
           <summary>Do I have to change my Rails configuration?</summary>
           <p>The installer keeps your existing <code>config/database.yml</code>, <code>bin/setup</code>, and <code>bin/dev</code>. Standard Rails session cookies work automatically. For a custom authentication cookie, use <code>Railtree.suffixed(:session_id)</code>. External services like Redis need <a href="#namespaces">app configuration</a>.</p>
         </details>

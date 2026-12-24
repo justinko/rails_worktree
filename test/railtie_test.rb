@@ -143,11 +143,12 @@ class RailtieTest < Minitest::Test
     assert_includes output, "PORT must be between 1 and 65535"
   end
 
-  def test_production_does_not_inspect_git
-    result = boot(@linked, "RAILS_ENV" => "production", "GIT_DIR" => "/nonexistent")
-
-    assert_nil result.fetch("worktree")
-    assert_equal "session_id", result.fetch("cookie")
+  def test_production_and_staging_do_not_inspect_git
+    %w[production staging].each do |env|
+      result = boot(@linked, "RAILS_ENV" => env, "GIT_DIR" => "/nonexistent")
+      assert_nil result.fetch("worktree")
+      assert_equal "session_id", result.fetch("cookie")
+    end
   end
 
   def test_sqlite_cleanup_is_refused_without_loading_pg
@@ -174,6 +175,9 @@ class RailtieTest < Minitest::Test
         production:
           adapter: sqlite3
           database: app_production
+        staging:
+          adapter: sqlite3
+          database: app_staging
       YAML
     end
 

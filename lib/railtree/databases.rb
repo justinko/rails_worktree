@@ -24,6 +24,7 @@ module Railtree
     end
 
     def self.reset!
+      DatabaseUrls.require_isolation!
       raise Error, "Reset requires a linked development checkout" unless Rails.env.development? && Railtree.current
       configs = ActiveRecord::Base.configurations
       roles = development_roles
@@ -65,6 +66,7 @@ module Railtree
     end
 
     def initialize(identity, config = Railtree.config, roles: config.databases, server: nil)
+      DatabaseUrls.require_isolation!
       raise Error, "Invalid worktree identity" unless /\A[a-z0-9_]{1,12}_[0-9a-f]{8}\z/.match?(identity)
 
       @server = server

@@ -22,6 +22,7 @@ module Railtree
     end
 
     def run(operation = nil, primary: nil, destination: nil)
+      DatabaseUrls.require_isolation!
       raise Error, "Seeded templates require a linked development checkout" unless Rails.env.development? && Railtree.current
       raise Error, "Expected database_strategy: seeded" unless @settings.database_strategy == "seeded"
       raise Error, "Unknown template operation" unless [nil, "validate", "status", "refresh", "remove"].include?(operation)

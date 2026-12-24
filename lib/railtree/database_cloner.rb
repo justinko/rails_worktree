@@ -8,6 +8,7 @@ module Railtree
     include PostgreSQLCopy
 
     def run(validate_only: false)
+      DatabaseUrls.require_isolation!
       original = ActiveRecord::Base.connection_db_config
       roles = selected_roles
       if !validate_only && Railtree.config.clone_on_busy == "fail"

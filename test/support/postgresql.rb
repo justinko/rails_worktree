@@ -95,11 +95,11 @@ module PostgreSQL
     git(@main, "worktree", "remove", "--force", @linked)
   end
 
-  def run_app(path, *args, env: {}, script: "bin/worktree")
+  def run_app(path, *args, env: {}, script: "bin/worktree", stdin_data: "")
     variables = ENV.keys.grep(/\A(?:PG|.*DATABASE_URL\z)/).to_h { |key| [ key, nil ] }
     variables.merge!("BUNDLE_GEMFILE" => File.expand_path("../../Gemfile", __dir__),
       "RAILS_ENV" => "development", "PORTLESS_URL" => "https://test.localhost", "EVENTS" => @events)
-    Open3.capture2e(variables.merge(env), RbConfig.ruby, "-I", LIB, "-rbundler/setup", script, *args, chdir: path)
+    Open3.capture2e(variables.merge(env), RbConfig.ruby, "-I", LIB, "-rbundler/setup", script, *args, chdir: path, stdin_data:)
   end
 
   def run_ok(...)

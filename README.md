@@ -89,6 +89,64 @@ Development names retain the full 63 and 64 bytes respectively.
 return conventional database names. Use the actual Active Record connection
 configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.
 
+### Use another database for one command
+
+To inspect a scratch database from a linked worktree, supply the URL inline
+and start a Rails console without running setup.
+
+```sh
+DATABASE_URL=postgresql://localhost/scratch \
+  bin/worktree with-database-urls console
+```
+
+To query a reporting replica, use an account with read-only permissions.
+
+```sh
+PRIMARY_DATABASE_URL=postgresql://reader@replica.example.test/reporting \
+  bin/worktree with-database-urls runner 'puts Order.count'
+```
+
+The command selects `primary` by default. As in Rails, `PRIMARY_DATABASE_URL`
+takes precedence over `DATABASE_URL`. Check for an exported primary URL before
+using the fallback. Supply each named role's URL and select it explicitly.
+
+```sh
+QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
+  bin/worktree with-database-urls --roles=queue console
+
+DATABASE_URL=postgresql://localhost/scratch \
+QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
+  bin/worktree with-database-urls --roles=primary,queue runner 'puts Order.count'
+```
+
+Only `console` and `runner` support overrides, in development or test
+(`runner -e test`). Each selected role must already have an adapter and database
+in the active environment in `config/database.yml`. Use the same PostgreSQL,
+mysql2 or Trilogy adapter and omit an explicit `url:` on that role. PostgreSQL
+database names must fit in 63 bytes after URL decoding. For Trilogy, a host in
+the override URL replaces the socket inherited from `database.yml`. Replica
+and external database protections still apply. Other roles keep their usual
+targets, including any separate reader for the original writer.
+
+Railtree removes the selected URL variables from the command's environment
+before loading Rails. A fresh command uses normal isolation again. Keep URLs
+inline since an exported URL can still conflict on the next boot. If you only
+need a host or credentials, omit the database name and use ordinary Rails
+commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
+The host determines which server you contact. Verify it before running tasks.
+
+Railtree excludes selected roles from database tasks and blocks Rails task
+loading and worktree database management during the command. Run migrations,
+seeds, tests, setup, resets, copying, template maintenance and cleanup separately.
+For linked setup and for archive or prune, remove database names and task or
+replica settings from environment URLs before starting.
+
+**Application code can still write.** Initializers, console input, runner scripts
+and direct database calls have the account's permissions. Selecting a replica
+doesn't enforce read-only access. The command doesn't register the target for
+cleanup or change existing registrations. Choosing a database that already
+belongs to a worktree leaves that worktree's cleanup rules in effect.
+
 ## Choosing a database strategy
 
 Choose the starting records first. A worktree gets its own database either way.
