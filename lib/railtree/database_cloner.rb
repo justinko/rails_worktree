@@ -149,7 +149,7 @@ module Railtree
       def refuse_busy!(connection, source, source_oid)
         clients = active_clients(connection, source_oid)
         by = clients.any? ? " by #{clients.join(", ")}" : ""
-        raise Error, "#{source} is in use#{by}. Close those sessions and retry."
+        raise Error, "#{source} is in use#{by}. Close those sessions and retry, or set clone_on_busy: dump in #{Config::FILE}."
       end
 
       def verify_schema!(role, source, metadata, connection)

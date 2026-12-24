@@ -59,19 +59,19 @@ class SetupTest < Minitest::Test
     end
     [ {}, { "database_strategy" => "fresh" }, { "database_strategy" => "seeded" } ].each do |base|
       assert_raises(Railtree::Error) do
-        Railtree::Config.new(@linked, { "name" => "app", "clone_on_busy" => "fail" }.merge(base))
+        Railtree::Config.new(@linked, { "name" => "app", "clone_on_busy" => "dump" }.merge(base))
       end
     end
     assert_raises(Railtree::Error) do
       Railtree::Config.new(@linked, "name" => "app", "databases" => ["cache"], "external_databases" => ["cache"])
     end
 
-    prepare(@linked, "database_strategy" => "clone", "clone_on_busy" => "fail")
-    assert_equal "fail", Railtree::Config.load(@linked).clone_on_busy
+    prepare(@linked, "database_strategy" => "clone", "clone_on_busy" => "dump")
+    assert_equal "dump", Railtree::Config.load(@linked).clone_on_busy
     %w[fresh seeded].each do |strategy|
       overridden = Railtree::Config.load(@linked, strategy:)
       assert_equal strategy, overridden.database_strategy
-      assert_equal "dump", overridden.clone_on_busy
+      assert_equal "fail", overridden.clone_on_busy
     end
   end
 

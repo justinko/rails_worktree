@@ -67,10 +67,10 @@ class DatabaseDisconnectTest < Minitest::Test
 
   def test_refuse_busy_handles_named_and_empty_client_lists
     error = assert_raises(Railtree::Error) { Cloner.new.refuse(["main console", "puma"]) }
-    assert_equal "example_source is in use by main console, puma. Close those sessions and retry.", error.message
+    assert_equal "example_source is in use by main console, puma. Close those sessions and retry, or set clone_on_busy: dump in config/worktree.yml.", error.message
 
     error = assert_raises(Railtree::Error) { Cloner.new.refuse([]) }
-    assert_equal "example_source is in use. Close those sessions and retry.", error.message
+    assert_equal "example_source is in use. Close those sessions and retry, or set clone_on_busy: dump in config/worktree.yml.", error.message
   end
 
   def test_a_persistent_session_blocks_publication

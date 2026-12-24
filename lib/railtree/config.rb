@@ -9,7 +9,7 @@ module Railtree
     MASTER_KEY = "config/master.key"
 
     STRATEGIES = %w[fresh clone seeded].freeze
-    CLONE_ON_BUSY = %w[dump fail].freeze
+    CLONE_ON_BUSY = %w[fail dump].freeze
 
     attr_reader :database_strategy, :clone_roles, :clone_on_busy, :seed_dependencies, :template_max_age
     attr_reader :root, :name, :databases, :link_files, :notes, :external_databases, :setup_command, :server_command
@@ -96,9 +96,9 @@ module Railtree
         if settings.key?("clone_on_busy") && database_strategy != "clone"
           raise Error, "clone_on_busy requires database_strategy: clone"
         end
-        @clone_on_busy = settings.fetch("clone_on_busy", "dump")
+        @clone_on_busy = settings.fetch("clone_on_busy", "fail")
         unless CLONE_ON_BUSY.include?(clone_on_busy)
-          raise Error, "Choose clone_on_busy: dump or fail"
+          raise Error, "Choose clone_on_busy: fail or dump"
         end
         unless clone_roles.is_a?(Array) && clone_roles.any? && clone_roles.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
           raise Error, "Use a list of development roles for clone_roles, e.g. [primary]."

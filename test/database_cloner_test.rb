@@ -50,7 +50,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_busy_source_uses_live_dump_without_pruning
-    enable_cloning(prune: false)
+    enable_cloning(prune: false, options: "clone_on_busy: dump")
     create(@source, token: "busy")
     PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do |client|
       output = run_ok(@linked, "--agent-hook")
@@ -63,11 +63,11 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_clone_on_busy_fail_lists_sessions_keeps_existing_and_guards_reset
-    enable_cloning(options: "clone_on_busy: fail")
+    enable_cloning
     create(@source, token: "busy")
     PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "puma") do
       PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do
-        assert_failure(/#{@source} is in use by main console, puma/)
+        assert_failure(/#{@source} is in use by main console, puma.*clone_on_busy: dump/)
       end
     end
     refute_includes names, @target
@@ -94,7 +94,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
-    enable_cloning("primary, queue", prune: false, options: "clone_on_busy: fail")
+    enable_cloning("primary, queue", prune: false)
     queue = database("development_queue", nil)
     create(@source, token: "main")
     create(queue, token: "jobs")
@@ -117,7 +117,7 @@ class DatabaseClonerTest < Minitest::Test
     @admin = connection("postgres")
     write_app(@main)
     write_app(@linked)
-    enable_cloning(options: "clone_on_busy: fail")
+    enable_cloning
 
     create(@source, token: "main")
     start_autovacuum(@source)
@@ -165,10 +165,9 @@ class DatabaseClonerTest < Minitest::Test
         types = db.exec_params("SELECT backend_type FROM pg_catalog.pg_stat_activity WHERE datname = $1", [@source]).column_values(0)
         assert_equal [nil], types
       end
-      enable_cloning(options: "clone_on_busy: fail")
       assert_failure(/#{@source} is in use by unknown session/)
       refute_includes names, @target
-      enable_cloning
+      enable_cloning(options: "clone_on_busy: dump")
       output = run_ok(@linked, "--skip-server")
       assert_includes output, "active connections (unknown session)"
       assert_includes output, "pg_dump/pg_restore"
@@ -185,7 +184,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_copy_preserves_non_utf8_encoding_on_idle_and_busy_sources
-    enable_cloning("primary, queue")
+    enable_cloning("primary, queue", options: "clone_on_busy: dump")
     queue = database("development_queue", nil)
     [@source, queue].each do |name|
       create(name, token: "original", options: "TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")
@@ -231,6 +230,7 @@ class DatabaseClonerTest < Minitest::Test
 
   def test_busy_source_preserves_icu_locale_and_rules
     skip "PostgreSQL build lacks ICU" if @admin.exec("SELECT 1 FROM pg_collation WHERE collprovider = 'i' LIMIT 1").ntuples.zero?
+    enable_cloning(options: "clone_on_busy: dump")
     options = "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'de-DE'"
     options += " ICU_RULES '&a < g'" if @admin.server_version >= 160000
     create(@source, token: "main", options:)
@@ -321,6 +321,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_dump_tools_receive_resolved_ssl_options
+    enable_cloning(options: "clone_on_busy: dump")
     create(@source, token: "shared")
     yaml = File.join(@linked, "config/database.yml")
     File.write(yaml, File.read(yaml).sub("adapter: postgresql", <<~OPTIONS.strip.gsub("\n", "\n  ")))
@@ -516,6 +517,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_failed_dump_missing_tools_and_interrupted_copy_do_not_publish_partial_databases
+    enable_cloning(options: "clone_on_busy: dump")
     create(@source, token: "main")
     connection(@source) do
       tools = File.join(@directory, "tools")

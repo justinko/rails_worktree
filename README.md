@@ -327,13 +327,11 @@ selected source. An explicit `seed: true` still runs seeds after setup.
 | --- | --- |
 | Idle, with PostgreSQL 18+ clone support and untranslated messages. Railtree sets `lc_messages` to `C` for its own session where the user may; otherwise set it to `C` or `POSIX` on the server | Requests [copy-on-write](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-FILE-COPY-METHOD) using `file_copy_method = clone` and `STRATEGY = FILE_COPY`. Actual disk sharing depends on the filesystem. |
 | Idle, without clone support or with other message locales | Uses an ordinary template copy. This avoids guessing whether a translated error means the filesystem lacks cloning support. Railtree also retries with an ordinary copy when it recognizes that error. |
-| In use, including by the main app | Streams `pg_dump` into `pg_restore` without disconnecting clients. Install compatible PostgreSQL client tools on your PATH or close those sessions and retry. |
+| In use, including by the main app | Stops setup and lists the connected sessions so a large database doesn't silently fall back to a slow dump. Close those sessions and retry, or set `clone_on_busy: dump` to stream `pg_dump` into `pg_restore` without disconnecting clients (requires compatible PostgreSQL client tools on your PATH). |
 
-A live dump of a large database is slow. Set `clone_on_busy: fail` with
-`database_strategy: clone` to stop setup and list the connected sessions
-instead of falling back to `pg_dump` and `pg_restore`. Idle sources still use
-copy-on-write or ordinary template copies, existing worktree databases are kept
-even while the source is busy, and `--reset` checks before dropping databases.
+Idle sources still use copy-on-write or ordinary template copies, existing
+worktree databases are kept even while the source is busy, and `--reset` checks
+before dropping databases.
 
 Allow space for a full copy. Setup reports the method used for each database.
 Both copy paths preserve the source encoding and locale. The dump tools inherit
