@@ -1,0 +1,36 @@
+#!/usr/bin/env ruby
+require "open3"
+require "rbconfig"
+
+WORKERS = 4
+
+unless ARGV.delete("--worker")
+  abort "Usage: #{$PROGRAM_NAME} [--verbose]" unless ARGV.empty? || ARGV == ["--verbose"]
+  workers = WORKERS.times.map do |index|
+    Thread.new do
+      output, status = Open3.capture2e(RbConfig.ruby, "-Itest", __FILE__, "--worker", index.to_s, *ARGV)
+      puts "Worker #{index + 1}/#{WORKERS} (#{status})\n#{output}"
+      status.success?
+    end
+  end
+  exit workers.map(&:value).all?
+end
+
+# Each process owns its environment, disposable PostgreSQL cluster and cleanup.
+require "minitest/autorun"
+require "set"
+Dir["test/**/*_test.rb"].each { |path| require_relative "../#{path}" }
+
+module TestPartition
+  INDEX = Integer(ARGV.shift)
+
+  def self.minitest_plugin_init(options)
+    # Sort before splitting so random test order cannot change worker membership.
+    tests = Minitest::Runnable.runnables.flat_map do |suite|
+      suite.runnable_methods.map { |method| "#{suite}##{method}" }
+    end
+    options[:include] = tests.sort.each_slice(WORKERS).filter_map { |group| group[INDEX] }.to_set
+  end
+end
+
+Minitest.register_plugin TestPartition
