@@ -29,15 +29,20 @@ module Railtree
         row
       end
 
-      def verify_temporary!(connection, name, oid)
-        # The backend that verified the copy can still be disconnecting.
+      def wait_until_idle(connection, name, oid)
+        # A backend that just verified this database can still be disconnecting.
         # Wait only for the same owned database. Never terminate sessions.
         0.upto(20) do |attempt|
           info = database(connection, name)
-          break unless info && info["oid"] == oid
-          return if info["sessions"].zero?
+          return :changed unless info && info["oid"] == oid
+          return :idle if info["sessions"].zero?
           sleep 0.025 if attempt < 20
         end
+        :busy
+      end
+
+      def verify_temporary!(connection, name, oid)
+        return if wait_until_idle(connection, name, oid) == :idle
         raise Error, "Cannot verify temporary database #{name}. Review it manually."
       end
 

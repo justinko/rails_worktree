@@ -50,15 +50,65 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_busy_source_uses_live_dump_without_pruning
-    enable_cloning(prune: false)
+    enable_cloning(prune: false, options: "clone_on_busy: dump")
     create(@source, token: "busy")
-    connection(@source) do |client|
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do |client|
       output = run_ok(@linked, "--agent-hook")
+      assert_includes output, "active connections (main console)"
       assert_includes output, "pg_dump/pg_restore"
       assert_equal "busy", token(@target)
       assert_equal "busy", client.exec("SELECT token FROM resources").getvalue(0, 0)
     end
     assert_empty run_ok(@linked, "--agent-hook")
+  end
+
+  def test_clone_on_busy_fail_lists_sessions_keeps_existing_and_guards_reset
+    enable_cloning
+    create(@source, token: "busy")
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "puma") do
+      PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do
+        assert_failure(/#{@source} is in use by main console, puma.*clone_on_busy: dump/)
+      end
+    end
+    refute_includes names, @target
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    assert_includes run_ok(@linked, "--skip-server", env:), "Copied #{@source}"
+    assert_equal "detached", token(@target)
+
+    # An existing destination is kept even while the source is busy, while --reset refuses before dropping.
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do
+      assert_includes run_ok(@linked, "--skip-server", env:), "Keeping existing #{@target}"
+      out, status = run_app(@linked, "--reset", "--skip-server", env:)
+      refute status.success?, out
+      assert_match(/#{@source} is in use by main console/, out)
+    end
+    assert_includes names, @target
+    assert_equal "detached", token(@target)
+    refute_includes File.read(@events), "detached"
+
+    run_ok(@linked, "--reset", "--skip-server", env:)
+    assert_equal "detached", token(@target)
+    assert_includes File.read(@events), "detached"
+  end
+
+  def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
+    enable_cloning("primary, queue", prune: false)
+    queue = database("development_queue", nil)
+    create(@source, token: "main")
+    create(queue, token: "jobs")
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: queue, application_name: "job worker") do
+      assert_failure(/#{queue} is in use by job worker/)
+    end
+    refute_includes names, @target
+    refute_includes names, database("development_queue")
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    run_ok(@linked, "--skip-server")
+    assert_equal "main", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
   end
 
   def test_autovacuum_worker_does_not_block_template_copy_verification_or_archive
@@ -110,12 +160,16 @@ class DatabaseClonerTest < Minitest::Test
       File.write(yaml, File.read(yaml).sub("username: rw_test", "username: #{role}"))
     end
 
-    connection(@source) do
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "") do
       PG.connect(host: @socket, hostaddr: "", user: role, port: 5432, dbname: "postgres") do |db|
         types = db.exec_params("SELECT backend_type FROM pg_catalog.pg_stat_activity WHERE datname = $1", [@source]).column_values(0)
         assert_equal [nil], types
       end
+      assert_failure(/#{@source} is in use by unknown session/)
+      refute_includes names, @target
+      enable_cloning(options: "clone_on_busy: dump")
       output = run_ok(@linked, "--skip-server")
+      assert_includes output, "active connections (unknown session)"
       assert_includes output, "pg_dump/pg_restore"
       assert_equal "restricted", token(@target)
     end
@@ -130,7 +184,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_copy_preserves_non_utf8_encoding_on_idle_and_busy_sources
-    enable_cloning("primary, queue")
+    enable_cloning("primary, queue", options: "clone_on_busy: dump")
     queue = database("development_queue", nil)
     [@source, queue].each do |name|
       create(name, token: "original", options: "TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")
@@ -176,6 +230,7 @@ class DatabaseClonerTest < Minitest::Test
 
   def test_busy_source_preserves_icu_locale_and_rules
     skip "PostgreSQL build lacks ICU" if @admin.exec("SELECT 1 FROM pg_collation WHERE collprovider = 'i' LIMIT 1").ntuples.zero?
+    enable_cloning(options: "clone_on_busy: dump")
     options = "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'de-DE'"
     options += " ICU_RULES '&a < g'" if @admin.server_version >= 160000
     create(@source, token: "main", options:)
@@ -266,6 +321,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_dump_tools_receive_resolved_ssl_options
+    enable_cloning(options: "clone_on_busy: dump")
     create(@source, token: "shared")
     yaml = File.join(@linked, "config/database.yml")
     File.write(yaml, File.read(yaml).sub("adapter: postgresql", <<~OPTIONS.strip.gsub("\n", "\n  ")))
@@ -461,6 +517,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_failed_dump_missing_tools_and_interrupted_copy_do_not_publish_partial_databases
+    enable_cloning(options: "clone_on_busy: dump")
     create(@source, token: "main")
     connection(@source) do
       tools = File.join(@directory, "tools")
@@ -517,13 +574,14 @@ class DatabaseClonerTest < Minitest::Test
       assert_match pattern, out
     end
 
-    def enable_cloning(roles = "primary", prune: true)
+    def enable_cloning(roles = "primary", prune: true, options: nil)
       File.write(File.join(@linked, "config/worktree.yml"), <<~YAML)
         name: #{@app}
         prune: #{prune}
         databases: [queue, cable]
         database_strategy: clone
         clone_roles: [#{roles}]
+        #{options}
       YAML
     end
 
