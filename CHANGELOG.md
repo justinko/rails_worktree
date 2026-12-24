@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use `bin/worktree with-database-urls` to point a single Rails console or
+  runner at another database. Thanks to [Janko Marohnić](https://github.com/janko)
+  for proposing the use case in [PR #9](https://github.com/justinko/railtree/pull/9).
 - Read the checkout's port with `Railtree::Server.port` before Rails boots.
   Requiring `railtree/server` or `railtree/setup` early now lets Rails load
   the Railtie later in the same process. Thanks to

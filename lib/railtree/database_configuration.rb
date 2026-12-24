@@ -53,6 +53,7 @@ module Railtree
 
       # Rails merges DATABASE_URL and named URLs after reading database.yml.
       # Check the same resolved values, including replicas and hidden roles.
+      DatabaseUrls.current&.apply!(expected, Rails.env)
       resolved = ActiveRecord::DatabaseConfigurations.new(settings)
       resolved.configs_for(include_hidden: true).each do |db|
         next unless ISOLATED_ENVIRONMENTS.include?(db.env_name)
@@ -60,11 +61,16 @@ module Railtree
         unless target && target["database"] == db.database && target["adapter"] == db.adapter
           raise Error, "Worktree database must be #{target&.fetch("database") || 'explicitly configured'} for #{db.env_name}.#{db.name}. Check connection URLs."
         end
-        if target["database_tasks"] == false && db.database_tasks?
+        if target["replica"] && !db.replica?
+          raise Error, "Connection URL disables replica protection for #{db.env_name}.#{db.name}."
+        end
+        if target["database_tasks"] == false && (db.database_tasks? || db.configuration_hash[:database_tasks] != false)
           raise Error, "Connection URL enables database tasks for unmanaged #{db.env_name}.#{db.name}."
         end
       end
       settings
+    rescue URI::Error
+      raise Error, "Invalid database URL. Check the connection settings.", cause: nil
     end
 
     private

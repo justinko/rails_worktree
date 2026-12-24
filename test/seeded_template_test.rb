@@ -52,6 +52,22 @@ class SeededTemplateTest < Minitest::Test
     assert_equal ["seeded"], tokens(database("development", Railtree::GitWorktree.new(other)))
   end
 
+  def test_target_url_cannot_replace_remove_or_copy_an_existing_template
+    connection_only = { "DATABASE_URL" => "postgresql:///?username=rw_test&host=#{@socket}" }
+    run_ok(@linked, "template:refresh", env: connection_only)
+    original = template_tag(@template)
+    create(@source, token: "keep")
+    seed("replacement")
+    %w[template:refresh template:remove --skip-server --reset].each do |action|
+      output, status = run_app(@linked, action, env: { "DATABASE_URL" => "postgresql:///#{@source}" })
+      refute status.success?, output
+      assert_match(/connection details only/, output)
+      assert_equal original, template_tag(@template)
+      refute_includes names, @target
+      assert_equal ["keep"], tokens(@source)
+    end
+  end
+
   def test_alternating_branches_reuse_each_fingerprint
     outputs = %w[A A B A B].each_with_index.map do |token, index|
       root = branch("branch-#{index}", token)

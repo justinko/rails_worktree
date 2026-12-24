@@ -25,6 +25,17 @@ module Railtree
     end
 
     def run(arguments)
+      DatabaseUrls.require_isolation!
+      if arguments.first == "with-database-urls"
+        return Dir.chdir(root) do
+          unless ISOLATED_ENVIRONMENTS.include?(rails_env) && GitWorktree.new(root).linked? && Config.load(root).database?
+            raise Error, "Database URL overrides require isolation in a linked development or test checkout"
+          end
+          DatabaseUrls.run(arguments.drop(1))
+        end
+      end
+      raise Error, DatabaseUrls::USAGE if arguments.include?("with-database-urls")
+
       strategies = arguments.grep(/\A--database-strategy/)
       if strategies.any? && (strategies.length != 1 || !strategies.first.start_with?("--database-strategy="))
         raise Error, "Use --database-strategy=fresh, clone or seeded once"
@@ -51,14 +62,18 @@ module Railtree
           raise Error, "Database strategies require a linked development checkout" unless linked_development?
           raise Error, "Database strategies require managed setup" if config.setup_command || !config.database?
         end
+        return start_server if arguments == ["--server"] && !agent_hook
+        raise Error, "Only a linked worktree can be archived" if action == "archive" && !worktree.linked?
+        return if agent_hook && !needs_agent_setup?
+
+        if action || (config.database? && ISOLATED_ENVIRONMENTS.include?(rails_env) && worktree.linked?)
+          DatabaseUrls.check_environment!(environment, management: true)
+        end
         if template
           raise Error, "Template commands require database_strategy: seeded" unless config.database_strategy == "seeded"
           link_files
           return command(copy_environment, "bin/rails", "railtree:#{template}", out: :out)
         end
-        return start_server if arguments == ["--server"] && !agent_hook
-        raise Error, "Only a linked worktree can be archived" if action == "archive" && !worktree.linked?
-        return if agent_hook && !needs_agent_setup?
 
         summary = $stdout
         $stdout = $stderr if agent_hook
@@ -88,9 +103,11 @@ module Railtree
     end
 
     private
-      def development?
-        environment.fetch("RAILS_ENV", environment.fetch("RACK_ENV", "development")) == "development"
+      def rails_env
+        environment.fetch("RAILS_ENV", environment.fetch("RACK_ENV", "development"))
       end
+
+      def development? = rails_env == "development"
 
       def linked_development?
         development? && worktree.linked?

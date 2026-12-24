@@ -167,6 +167,7 @@ module Railtree
       end
 
       def locked
+        DatabaseUrls.require_isolation!
         File.open("#{@file}.lock", "a") do |lock|
           raise Error, "Cannot lock worktree registry" unless lock.flock(File::LOCK_EX)
           yield read
