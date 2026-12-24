@@ -28,12 +28,11 @@ module Railtree
 
       # Setup can run callbacks and custom commands before booting the app,
       # and can prepare both environments. Only connection details are safe here.
-      def check_environment!(environment, management: false)
+      def check_management!(environment)
         environment.each_pair do |key, url|
           next unless key.match?(/\A(?:[A-Z0-9_]+_)?DATABASE_URL\z/)
-          next if key == "DATABASE_URL" && environment["PRIMARY_DATABASE_URL"] && !management
           config = resolve(url)
-          if management && (config.database || config.configuration_hash.key?(:database_tasks) || config.configuration_hash.key?(:replica))
+          if config.database || config.configuration_hash.key?(:database_tasks) || config.configuration_hash.key?(:replica)
             raise Error, "Use connection details only in #{key} for worktree database management."
           end
         end
@@ -71,6 +70,11 @@ module Railtree
         unless config.adapter == target["adapter"]
           raise Error, "Worktree database URL must use the configured adapter for #{env}.#{role}"
         end
+        if config.adapter == "postgresql" && config.database && config.database.bytesize > 63
+          raise Error, "Database name for #{env}.#{role} exceeds 63 bytes."
+        end
+        # Trilogy discards the host if a socket is also present.
+        target.delete("socket") if config.adapter == "trilogy" && config.host
         target["database"] = config.database if config.database
         target["url"] = url
         target["database_tasks"] = false

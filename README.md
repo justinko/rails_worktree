@@ -122,7 +122,9 @@ QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
 Only `console` and `runner` support overrides, in development or test
 (`runner -e test`). Each selected role must already have an adapter and database
 in the active environment in `config/database.yml`. Use the same PostgreSQL,
-mysql2 or Trilogy adapter and omit an explicit `url:` on that role. Replica
+mysql2 or Trilogy adapter and omit an explicit `url:` on that role. PostgreSQL
+database names must fit in 63 bytes after URL decoding. For Trilogy, a host in
+the override URL replaces the socket inherited from `database.yml`. Replica
 and external database protections still apply. Other roles keep their usual
 targets, including any separate reader for the original writer.
 

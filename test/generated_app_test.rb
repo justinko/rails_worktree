@@ -94,6 +94,18 @@ class GeneratedAppTest < Minitest::Test
       refute_includes @install_output, "PostgreSQL detected"
       prepare
       check_server_databases
+      @env["RAILS_ENV"] = "development"
+      @env["DATABASE_URL"] = "trilogy://replica.example.test/reporting"
+      # Inspect the adapter inputs without contacting a network server.
+      run_ok(@linked, "bin/worktree", "with-database-urls", "runner", <<~'RUBY')
+        config = ActiveRecord::Base.connection_db_config.configuration_hash
+        abort unless config[:host] == "replica.example.test" && !config[:socket]
+        abort unless ActiveRecord::Base.configurations.configs_for(env_name: "test").first.configuration_hash[:socket]
+      RUBY
+      target = "main_#{Railtree::GitWorktree.new(@linked).identity}_test"
+      @env["DATABASE_URL"] = "trilogy:///#{target}"
+      output = run_ok(@linked, "bin/worktree", "with-database-urls", "runner", "puts ActiveRecord::Base.connection.current_database")
+      assert_equal target, output.lines.last.strip
     end
   end
 

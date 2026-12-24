@@ -23,17 +23,24 @@ module Railtree
       app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
     end
 
-    # A Railtie depending on a Rails finisher pulls the main autoloader ahead
-    # of config/initializers. Register this on the application, after its engines.
     config.before_configuration do |application|
       if DatabaseUrls.current && !ISOLATED_ENVIRONMENTS.include?(Rails.env)
         raise Error, "Database URL overrides require development or test"
       end
-      # Active Record can parse URLs while loading Base or defining Rake tasks,
-      # before initialize_database. Its parser errors can include credentials.
-      if ISOLATED_ENVIRONMENTS.include?(Rails.env) && defined?(ActiveRecord::Railtie)
-        DatabaseUrls.check_environment!(ENV)
-      end
+      next unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && defined?(ActiveRecord::Railtie)
+      next unless ENV.keys.any? { |key| key.end_with?("DATABASE_URL") }
+      next unless application.config.root.join(Config::FILE).file? && Railtree.current && Railtree.config.database?
+
+      # Base first resolves an empty configuration, before Rails supplies
+      # the application's roles. Only the primary URL applies at that point.
+      require_relative "database_configuration"
+      DatabaseConfiguration.resolve({})
+      application.config.extend(DatabaseTaskConfiguration)
+    end
+
+    # A Railtie depending on a Rails finisher pulls the main autoloader ahead
+    # of config/initializers. Register this on the application, after its engines.
+    config.before_configuration do |application|
       next unless Rails.env.development?
 
       application.initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|

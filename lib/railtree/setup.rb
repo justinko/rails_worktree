@@ -67,7 +67,7 @@ module Railtree
         return if agent_hook && !needs_agent_setup?
 
         if action || (config.database? && ISOLATED_ENVIRONMENTS.include?(rails_env) && worktree.linked?)
-          DatabaseUrls.check_environment!(environment, management: true)
+          DatabaseUrls.check_management!(environment)
         end
         if template
           raise Error, "Template commands require database_strategy: seeded" unless config.database_strategy == "seeded"

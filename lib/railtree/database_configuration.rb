@@ -1,9 +1,23 @@
 require "active_record/database_configurations"
 
 module Railtree
+  # Rails resolves the raw YAML to define named tasks before application boot.
+  module DatabaseTaskConfiguration
+    def load_database_yaml
+      super.tap { |raw| DatabaseConfiguration.resolve(raw) }
+    end
+  end
+
   # Extend only this application's configuration in a linked checkout. Rails
   # reads it for both normal boot and database tasks. Leave the YAML untouched.
   module DatabaseConfiguration
+    # Let Rails select the applicable URLs. Parser errors can include credentials.
+    def self.resolve(raw)
+      ActiveRecord::DatabaseConfigurations.new(raw)
+    rescue URI::Error
+      raise Error, "Invalid database URL. Check the connection settings.", cause: nil
+    end
+
     def database_configuration
       Railtree::DatabaseIsolation.new(Railtree.config, Railtree.current).apply(super)
     end
@@ -54,7 +68,7 @@ module Railtree
       # Rails merges DATABASE_URL and named URLs after reading database.yml.
       # Check the same resolved values, including replicas and hidden roles.
       DatabaseUrls.current&.apply!(expected, Rails.env)
-      resolved = ActiveRecord::DatabaseConfigurations.new(settings)
+      resolved = DatabaseConfiguration.resolve(settings)
       resolved.configs_for(include_hidden: true).each do |db|
         next unless ISOLATED_ENVIRONMENTS.include?(db.env_name)
         target = expected[[db.env_name, db.name]]
@@ -69,8 +83,6 @@ module Railtree
         end
       end
       settings
-    rescue URI::Error
-      raise Error, "Invalid database URL. Check the connection settings.", cause: nil
     end
 
     private

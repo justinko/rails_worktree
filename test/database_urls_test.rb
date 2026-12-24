@@ -118,6 +118,32 @@ class DatabaseUrlsTest < Minitest::Test
       env: { "DATABASE_URL" => "postgresql:///?username=rw_test&password=secret-marker&host=#{@socket}" }).strip
   end
 
+  def test_postgresql_override_checks_the_decoded_name_before_connecting
+    name = @app.ljust(63, "x")
+    create(name, token: "original")
+    command = [@linked, COMMAND, "runner", CURRENT]
+    url = "postgresql:///#{name.chop}%78"
+    assert_equal name, run_ok(*command, env: { "DATABASE_URL" => url }).strip
+    reject(/exceeds 63 bytes/, *command, env: { "DATABASE_URL" => "postgresql:///#{name}x" })
+    reject(/exceeds 63 bytes/, *command, env: { "DATABASE_URL" => "postgresql:///#{name.chop}%C3%A9" })
+  end
+
+  def test_ordinary_boot_ignores_unused_urls_and_respects_rails_precedence
+    unused = { "UNUSED_DATABASE_URL" => "", "OTHER_DATABASE_URL" => "postgresql://bad host/db" }
+    runner = ["runner", "puts ActiveRecord::Base.connection_db_config.database"]
+    [@main, @linked].each do |root|
+      run_ok(root, *runner, script: "bin/rails", env: unused)
+    end
+    run_ok(@linked, *runner, script: "bin/rails", env: { "RAILS_ENV" => "test", "QUEUE_DATABASE_URL" => "" })
+    run_ok(@linked, *runner, script: "bin/rails", env: { "PRIMARY_DATABASE_URL" => "postgresql:///", "DATABASE_URL" => "" })
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("queue:", "queue:\n    url: postgresql:///"))
+    run_ok(@linked, *runner, script: "bin/rails", env: { "QUEUE_DATABASE_URL" => "" })
+    run_ok(@linked, "db:abort_if_pending_migrations", "--dry-run", script: "bin/rails", env: unused)
+    File.write(File.join(@linked, "config/worktree.yml"), "name: shop\ndatabase: false\n")
+    run_ok(@linked, *runner, script: "bin/rails", env: unused)
+  end
+
   def test_external_and_replica_connections_remain_hidden
     settings = File.join(@linked, "config/worktree.yml")
     yaml = File.join(@linked, "config/database.yml")
