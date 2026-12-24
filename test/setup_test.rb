@@ -51,9 +51,13 @@ class SetupTest < Minitest::Test
   def test_incompatible_cloning_settings_are_rejected
     settings = { "name" => "app", "database_strategy" => "clone" }
     [ { "database" => false }, { "setup_command" => ["bin/custom"] }, { "external_databases" => ["primary"] },
+      { "databases" => ["cache"], "external_databases" => ["cache"] },
       { "prune" => true, "clone_roles" => ["queue"] }, { "clone_roles" => true },
       { "clone_roles" => [""] } ].each do |override|
       assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings.merge(override)) }
+    end
+    assert_raises(Railtree::Error) do
+      Railtree::Config.new(@linked, "name" => "app", "databases" => ["cache"], "external_databases" => ["cache"])
     end
   end
 

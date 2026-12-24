@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Skip roles confirmed in `external_databases` during PostgreSQL worktree
+  cleanup so apps with external roles or a shared-primary cache role can enable
+  pruning. Thanks to [Janko Marohnić](https://github.com/janko) for
+  [PR #13](https://github.com/justinko/railtree/pull/13).
 - Switch `lc_messages` to `C` for PostgreSQL copy sessions when permitted so
   copy-on-write cloning works on servers with localized default diagnostics.
   Thanks to [Janko Marohnić](https://github.com/janko) for

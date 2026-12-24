@@ -33,6 +33,7 @@ module Railtree
 
       @databases = Array(settings.fetch("databases", []))
       @external_databases = Array(settings.fetch("external_databases", []))
+      raise Error, "Cannot list external databases in databases" if (@databases & @external_databases).any?
       @database = settings.fetch("database", true)
       @portless = settings.fetch("portless", false)
       @setup_command = settings["setup_command"]

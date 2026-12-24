@@ -8,8 +8,14 @@ module Railtree
   class Databases
     include PostgreSQLConnection
 
+    def self.external?(db)
+      Railtree.config.external_databases.include?(db.name) && !db.database_tasks? && !db.replica?
+    end
+
     def self.development_roles
-      ActiveRecord::Base.configurations.configs_for(env_name: "development").map(&:name) - ["primary"]
+      ActiveRecord::Base.configurations.configs_for(env_name: "development")
+        .reject { |db| external?(db) }
+        .map(&:name) - ["primary"]
     end
 
     def self.track_setup(task)
@@ -21,7 +27,7 @@ module Railtree
       raise Error, "Reset requires a linked development checkout" unless Rails.env.development? && Railtree.current
       configs = ActiveRecord::Base.configurations
       roles = development_roles
-      unless configs.configs_for(env_name: "test").map(&:name) == ["primary"]
+      unless configs.configs_for(env_name: "test").reject { |db| external?(db) }.map(&:name) == ["primary"]
         raise Error, "Copy strategy resets require a single test primary"
       end
       # Check every selected source before any cleanup, even when the
@@ -85,7 +91,9 @@ module Railtree
       begin
         connect("postgres") do
           registry = Registry.new(Railtree.current, Railtree.config)
-          roles = ActiveRecord::Base.configurations.configs_for(env_name: "development").map(&:name)
+          roles = ActiveRecord::Base.configurations.configs_for(env_name: "development")
+            .reject { |db| self.class.external?(db) }
+            .map(&:name)
           registry.record_setup(@server, Railtree.config.databases & roles, setup_id: ENV["RAILTREE_SETUP_ID"])
         end
       ensure
@@ -218,6 +226,9 @@ module Railtree
       def verify_configuration!
         configs = ActiveRecord::Base.configurations.configs_for(include_hidden: true)
         local, others = configs.partition { |db| ISOLATED_ENVIRONMENTS.include?(db.env_name) }
+        # Cleanup never targets an external database, wherever it lives. One that
+        # shares a worktree database still has to be disconnected before the drop.
+        local.reject! { |db| self.class.external?(db) }
         unless @config[:adapter] == "postgresql" && local.all? { |db| db.adapter == "postgresql" }
           raise Error, "Worktree cleanup supports PostgreSQL only"
         end

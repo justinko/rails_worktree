@@ -493,8 +493,9 @@ The app must use the PostgreSQL adapter with its own `pg` gem. SQLite apps can c
 using the normal setup and isolation features without installing `pg`. Leave pruning off
 for SQLite and other adapters. Pruning requires the conventional `Railtree.database`
 names for the development primary, additional development roles, and a single test database.
-List every additional development role in `databases` before setup. For custom database
-names, replicas, or external databases, leave pruning disabled.
+List every additional development role in `databases` before setup. Roles listed in
+`external_databases` are left alone, including one that shares a worktree database, such
+as a cache role on the primary. For custom database names or replicas, leave pruning disabled.
 
 ### Enabling cleanup after installation
 
