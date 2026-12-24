@@ -2,7 +2,7 @@ source "https://rubygems.org"
 
 gemspec
 
-gem "minitest"
+gem "minitest", ">= 6"
 gem "pg"
 gem "rake"
 gem "rails", ENV.fetch("RAILS_VERSION", ">= 8.0")

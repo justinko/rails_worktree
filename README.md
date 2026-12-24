@@ -684,6 +684,10 @@ bundle exec rake test
 ruby script/verify-package
 ```
 
+To run the same suite in four processes as CI does, use
+`bundle exec ruby script/parallel-test`. Each worker starts its own disposable
+PostgreSQL server when needed.
+
 ## Releasing
 
 1. Update `Railtree::VERSION` and add a matching `## X.Y.Z` section to [the changelog](CHANGELOG.md).
