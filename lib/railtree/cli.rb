@@ -10,7 +10,7 @@ module Railtree
       Commands:
         up [--strategy=S] [--reset]                 Set up checkout and start server (default)
         setup [--strategy=S] [--reset]              Set up checkout without starting server
-        server                                      Start server without running setup
+        server [-- args...]                         Start server without setup, forwarding args after --
         reset [--strategy=S]                        Discard checkout databases and rebuild
         adopt IDENTITY                              Accept reviewed databases from an earlier checkout
         prune [--dry-run]                           Remove registered orphan PostgreSQL databases
@@ -66,8 +66,8 @@ module Railtree
         workspace.setup(reset: true, strategy: options[:strategy])
         0
       when "server"
-        no_extra_args!(args, "server")
-        workspace.server
+        raise Error, "Usage: bin/worktree server [-- args...]" unless args.empty? || args.first == "--"
+        workspace.server(args.drop(1))
         0
       when "adopt"
         raise Error, "Usage: bin/worktree adopt IDENTITY" unless args.size == 1

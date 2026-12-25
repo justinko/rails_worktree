@@ -105,12 +105,13 @@ module Railtree
       end
     end
 
-    def server
+    def server(arguments = [])
       raise Error, "The server requires development" unless development?
       DatabaseUrls.require_isolation!
+      validate_server_arguments!(arguments)
       in_root do
         registry.claim!
-        start_server_process
+        start_server_process(arguments)
       end
     end
 
@@ -153,10 +154,10 @@ module Railtree
       Dir.chdir(root, &block)
     end
 
-    def start_server_process
+    def start_server_process(arguments = [])
       command = config.server.command
       command ||= File.executable?("bin/dev") ? [ "bin/dev" ] : [ "bin/rails", "server" ]
-      Server.start(config, worktree, command, environment:)
+      Server.start(config, worktree, command + arguments, environment:)
     end
 
     def link_files
@@ -218,6 +219,20 @@ module Railtree
     end
 
     private
+      def validate_server_arguments!(arguments)
+        # Launchers can pass options through to Rails. Thor accepts grouped short
+        # flags (-de, -dp), attached values (-p4100) and no-/skip- aliases.
+        arguments.each do |argument|
+          case argument
+          when /^--environment(?:=|$)/, /^-e/, /^-[A-Za-z]+e[A-Za-z]*$/
+            raise Error, "The server requires development. Omit -e and --environment."
+          when /^--(?:(?:no|skip)[-_])?port(?:=|$)/, /^-p/, /^-[A-Za-z]+p[A-Za-z]*$/
+            hint = config.server.portless? ? "Portless assigns the port." : "Use PORT=4100 bin/worktree server instead."
+            raise Error, "Omit -p and --port. #{hint}"
+          end
+        end
+      end
+
       def run_cleanup_command(action, dry_run: false)
         DatabaseUrls.require_isolation!
         raise Error, "Worktree cleanup requires development" unless development?

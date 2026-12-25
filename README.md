@@ -64,6 +64,38 @@ launcher. Supply those variables to override the defaults. Railtree checks
 for duplicate and occupied ports before launch. Your processes still have to
 bind them. Portless allocates its own primary port.
 
+### Pass arguments to the server
+
+Use `--` to pass arguments to the launcher without running setup. Railtree appends
+the arguments to the configured command or the default launcher.
+
+```sh
+bin/worktree server -- --binding 127.0.0.1 --pid "tmp/server pid"
+```
+
+Railtree only starts servers in development and manages the port used by the
+checkout URL. It rejects forwarded `-e`/`--environment` and `-p`/`--port` options
+for all launchers, including `bin/dev`. To choose a local port, run
+`PORT=4100 bin/worktree server`. With Portless, let the proxy assign the port.
+
+If you want `bin/dev` to start Rails through Railtree, **set the server command
+first** in `config/railtree.yml`. Otherwise Railtree will select `bin/dev` as the
+launcher and the wrapper will call itself.
+
+```yaml
+server:
+  command: [bin/rails, server]
+```
+
+Then save this wrapper as `bin/dev` and make it executable.
+
+```sh
+#!/bin/sh
+exec "$(dirname "$0")/worktree" server -- "$@"
+```
+
+Now `bin/dev --binding 127.0.0.1` works with or without Portless.
+
 ### Read ports before Rails boots
 
 If you run a Ruby launcher such as `bin/dev` directly and it boots Rails in the
@@ -607,7 +639,7 @@ With `database.prune: true`, the custom command must run `bin/rails db:prepare` 
 bin/worktree                                  set up, then start the server
 bin/worktree up [--strategy=S] [--reset]      same, with optional setup flags
 bin/worktree setup [--strategy=S] [--reset]   set up only
-bin/worktree server                           start the server without setup
+bin/worktree server [-- args...]              start the server without setup and forward args
 bin/worktree reset [--strategy=S]             rebuild development and test databases
 bin/worktree prune [--dry-run]                remove (or preview) registered orphan databases
 bin/worktree archive                          remove this linked checkout's databases

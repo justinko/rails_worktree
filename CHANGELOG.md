@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Pass arguments to the server with `bin/worktree server -- --binding 127.0.0.1`.
+  Railtree reserves environment and port options so the server stays in development
+  and uses the port assigned by Railtree or Portless.
+
 ## 1.0.0
 
 Railtree 1.0 is the first stable release. Run the same Rails app in several Git

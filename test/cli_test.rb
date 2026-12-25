@@ -18,6 +18,7 @@ class CLITest < Minitest::Test
     out = StringIO.new
     assert_equal 0, Railtree::CLI.new(@linked, stdout: out).run([ "--help" ])
     assert_includes out.string, "Usage: bin/worktree"
+    assert_includes out.string, "server [-- args...]"
     assert_includes out.string, "template status|refresh|remove"
     refute_includes out.string, "hook [claude]"
 
@@ -75,6 +76,7 @@ class CLITest < Minitest::Test
 
   def test_unknown_abbreviated_and_extra_arguments_exit_nonzero
     [ [ "--unknown" ], [ "--skip-server" ], [ "bogus" ], [ "server", "--reset" ],
+      [ "server", "--binding", "--", "localhost" ], [ "server", "extra" ],
       [ "archive", "--dry-run" ], [ "template", "forget" ], [ "template", "status", "extra" ],
       [ "setup", "--strategy=clone", "--strategy=fresh" ], [ "hook", "claude" ],
       [ "reset", "--s=clone" ], [ "prune", "--d" ], [ "info", "--j" ],
