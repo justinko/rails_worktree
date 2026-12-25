@@ -6,6 +6,7 @@ class ConfigTest < Minitest::Test
   def test_defaults_and_nested_schema
     config = Railtree::Config.new(@linked, "name" => "shop")
     assert_equal "shop", config.name
+    assert_equal "worktree", config.hostname
     assert_equal false, config.portless?
     assert_equal [ 10_000, 29_999 ], config.port_range
     assert_nil config.server_command
@@ -22,6 +23,12 @@ class ConfigTest < Minitest::Test
     assert_equal "fail", config.clone_on_busy
     assert_equal "db/seeds.rb", config.template_seed_file
     assert_equal 3, config.template_cache_size
+  end
+
+  def test_shared_localhost_requires_an_explicit_setting
+    tree = Railtree::GitWorktree.new(@linked)
+    config = Railtree::Config.new(@linked, "name" => "shop", "server" => { "hostname" => "localhost" })
+    assert_equal "localhost", URI(config.url(tree)).host
   end
 
   def test_copy_uploads_defaults_to_enabled_only_for_primary_clones

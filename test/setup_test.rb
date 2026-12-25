@@ -88,7 +88,7 @@ class SetupTest < Minitest::Test
     script(@linked, "dev", 'puts ENV.fetch("PORT")')
     output, status = run_script(@linked, "worktree", "setup", variables: { "PORT" => nil })
     assert status.success?, output
-    port = output[/http:\/\/localhost:(\d+)/, 1]
+    port = output[%r{http://#{Regexp.escape(service_name(@linked))}\.localhost:(\d+)}, 1]
     assert_includes 10_000...30_000, port.to_i
     assert_empty calls(@linked).grep(/portless/)
     assert_equal port, run_script(@linked, "worktree", "server", variables: { "PORT" => nil }).first.strip
@@ -320,7 +320,7 @@ class SetupTest < Minitest::Test
   end
 
   def test_unique_hostnames_and_secondary_ports
-    settings = { "server" => { "hostname" => "worktree", "services" => %w[vite api-docs] } }
+    settings = { "server" => { "services" => %w[vite api-docs] } }
     [ @main, @linked ].each { |root| prepare(root, settings) }
     assert_equal "localhost", URI(Railtree::Setup.new(@main).info.fetch("url")).host
     info = Railtree::Setup.new(@linked).info
