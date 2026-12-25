@@ -161,7 +161,8 @@ module PostgreSQL
         config.railtree.urls = false
         config.railtree.seeded_template_safe_to_copy = ENV["SAFE_SEEDS"] == "yes" ? true : ENV["SAFE_SEEDS"]
         if ENV["PREPARE_CLONE"]
-          config.railtree.prepare_primary_clone = ->(connection) {
+          config.railtree.prepare_primary_clone = ->(connection, target) {
+            raise "wrong clone target" unless target.resource_namespace == Railtree.resource_namespace
             connection.execute("UPDATE resources SET token = 'detached'")
             raise "preparation failed" if ENV["PREPARE_CLONE"] == "fail"
             ENV["PREPARE_CLONE"] != "reject"
@@ -178,11 +179,11 @@ module PostgreSQL
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "#{target.resource_namespace} #{connection.current_database}" }
           }
         elsif ENV["CALLBACK"] == "conn"
-          config.railtree.before_database_drop = ->(connection) {
+          config.railtree.before_database_drop = ->(connection, _target) {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts connection.select_values("SELECT token FROM resources") }
           }
         elsif ENV["CALLBACK"]
-          config.railtree.before_database_drop = -> {
+          config.railtree.before_database_drop = ->(_connection, _target) {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts Resource.pluck(:token) }
             raise "callback failed" if ENV["CALLBACK"] == "fail"
             Resource.update_all(token: "released")

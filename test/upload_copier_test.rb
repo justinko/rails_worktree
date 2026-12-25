@@ -29,7 +29,7 @@ class UploadCopierTest < Minitest::Test
     end
     add_upload("dddd", "last")
     initializer(<<~RUBY)
-      Rails.application.config.railtree.prepare_primary_clone = ->(db) {
+      Rails.application.config.railtree.prepare_primary_clone = ->(db, _target) {
         db.execute("DELETE FROM active_storage_blobs WHERE key = 'cccc'")
       }
     RUBY
@@ -75,7 +75,7 @@ class UploadCopierTest < Minitest::Test
     add_upload("aaaa", "cover", service: "covers")
     connection(@source) { |db| db.exec("UPDATE active_storage_blobs SET service_name = 'local'") }
     initializer(<<~'RUBY')
-      Rails.application.config.railtree.prepare_primary_clone = ->(db) {
+      Rails.application.config.railtree.prepare_primary_clone = ->(db, _target) {
         File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts db.current_database }
         db.execute("UPDATE active_storage_blobs SET service_name = 'covers'")
       }

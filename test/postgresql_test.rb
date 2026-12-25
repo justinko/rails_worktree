@@ -56,7 +56,7 @@ class PostgreSQLTest < Minitest::Test
     script = <<~'APP'
       require "railtree/databases"
       ids = [Resource.first.id]
-      Rails.application.config.railtree.before_database_drop = -> { ids << Resource.first.id }
+      Rails.application.config.railtree.before_database_drop = ->(_connection, _target) { ids << Resource.first.id }
       Railtree::Databases.run("prune")
       puts JSON.generate(ids << Resource.first.id)
     APP
@@ -547,7 +547,7 @@ class PostgreSQLTest < Minitest::Test
     script = <<~'APP'
       require "railtree/databases"
       initial = ActiveRecord::Base.connection_db_config
-      Rails.application.config.railtree.before_database_drop = ->(connection) {
+      Rails.application.config.railtree.before_database_drop = ->(connection, _target) {
         raise "wrong target" unless Resource.pluck(:token) == ["orphan"]
         connection.execute("CREATE DATABASE #{connection.current_database.sub(/_development$/, '_test')}")
       }
