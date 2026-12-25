@@ -23,12 +23,26 @@ module Railtree
       app.config.cache_store = [store, *args, options]
     end
 
-    initializer "railtree.jobs", before: "active_job.set_configs" do |app|
+    initializer "railtree.jobs", after: "active_job.set_configs" do |app|
       next unless app.config.respond_to?(:active_job)
       scope = Railtree.resource_namespace
       next unless scope && Railtree.config.isolation["active_job"]
       jobs = app.config.active_job
-      jobs.queue_name_prefix = [scope, jobs.queue_name_prefix.presence].compact.join(jobs.queue_name_delimiter || "_")
+      # Rails copies the options when Active Job loads. Scope early job classes
+      # immediately, then pick up any later changes from config/initializers.
+      prefix = -> { [scope, jobs.queue_name_prefix.presence].compact.join(jobs.queue_name_delimiter || "_") }
+      loaded_base = final_prefix = nil
+      ActiveSupport.on_load(:active_job) do
+        loaded_base = self
+        self.queue_name_prefix = final_prefix || prefix.call
+      end
+      app.config.after_initialize do
+        final_prefix = jobs.queue_name_prefix = prefix.call
+        if loaded_base
+          loaded_base.queue_name_prefix = final_prefix
+          loaded_base.queue_name_delimiter = jobs.queue_name_delimiter || "_"
+        end
+      end
     end
 
     initializer "railtree.cable", after: "action_cable.set_configs" do |app|

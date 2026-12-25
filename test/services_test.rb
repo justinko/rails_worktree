@@ -14,6 +14,20 @@ class ServicesTest < Minitest::Test
     end
   end
 
+  def test_initializer_queue_settings_keep_workers_and_producers_scoped
+    [@main, @linked].each do |dir|
+      FileUtils.mkdir_p(File.join(dir, "config/initializers"))
+      File.write(File.join(dir, "config/initializers/queues.rb"), <<~RUBY)
+        #{"ActiveJob::Base" if dir == @linked}
+        Rails.application.config.active_job.queue_name_prefix = "reports"
+        Rails.application.config.active_job.queue_name_delimiter = "-"
+      RUBY
+      scope, _, queue, subscription = inspect_app(dir, "shop", "development")
+      assert_equal "#{scope}-reports-mail", queue
+      assert_equal queue, subscription
+    end
+  end
+
   def test_explicit_opt_out_only_affects_the_selected_service
     scope, cache, queue, subscription, cable = inspect_app(@linked, "shop", "development", { "active_job" => false })
     assert_equal "#{scope}:tenant", cache
@@ -51,6 +65,9 @@ class ServicesTest < Minitest::Test
           config.active_job.queue_name_prefix = "jobs"
         end
         Rails.application.initialize!
+        unless Rails.application.config.active_job.queue_name_prefix == ActiveJob::Base.queue_name_prefix
+          abort "Active Job and application configuration disagree"
+        end
         class ExampleJob < ActiveJob::Base
           queue_as :mail
         end
