@@ -128,6 +128,19 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal 1, File.read(file(".gitignore")).scan("/.claude/worktrees/").size
   end
 
+  def test_rejects_invalid_worktree_hostnames_before_writing_files
+    [ "shop_", "a" * 64 ].each do |name|
+      error = assert_raises(SystemExit) { generate("--app-name", name, "--codex") }
+      refute error.success?
+      assert_includes error.message, "--app-name"
+      refute File.exist?(file("config/railtree.yml"))
+      refute File.exist?(file("bin/worktree"))
+      refute File.exist?(file(".codex/environments/environment.toml"))
+    end
+    generate("--app-name", "a" * 63)
+    assert_equal "a" * 63, Railtree::Config.load(@root).name
+  end
+
   def test_app_name_option
     generate("--app-name", "kur", "--codex")
 

@@ -61,7 +61,7 @@ module Railtree
       @root = root
       @name = settings.fetch("name") { raise Error, "#{FILE} must define name" }.to_s
       unless @name.match?(/\A[a-z][a-z0-9_]*\z/)
-        raise Error, "#{FILE} name must contain only lowercase letters, digits, and underscores"
+        raise Error, "Start the app name with a lowercase letter and use only lowercase letters, digits and underscores"
       end
 
       overrides = settings.fetch("isolation", {})
@@ -162,7 +162,7 @@ module Railtree
           raise Error, "server.hostname must be localhost or worktree"
         end
         if hostname == "worktree" && (name.length > 63 || name.end_with?("_"))
-          raise Error, "Use a DNS-compatible app name of at most 63 characters for worktree hostnames"
+          raise Error, "Worktree hostnames require an app name of at most 63 characters without a trailing underscore"
         end
         @services = server.fetch("services", [])
         unless services.is_a?(Array) && services.all? { |service| service.is_a?(String) && service.match?(/\A[a-z][a-z0-9_-]*\z/) } &&

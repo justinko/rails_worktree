@@ -21,9 +21,7 @@ module Railtree
         %q(dir.ascend { |path| script = path.join("bin/worktree"); exec(script.to_s, "hook") if script.executable?; break if path.join(".git").exist? }')
 
       def railtree_config
-        unless app_name.match?(/\A[a-z][a-z0-9_]*\z/)
-          raise Thor::Error, "Choose --app-name starting with a letter and using lowercase letters, digits and underscores."
-        end
+        validate_app_name!
         validate_clone_adapter! if options[:database_strategy] != "fresh"
         install_template "railtree.yml.tt", Config::FILE
       end
@@ -76,6 +74,12 @@ module Railtree
       end
 
       private
+        def validate_app_name!
+          Config.new(destination_root, "name" => app_name)
+        rescue Railtree::Error => error
+          abort "Invalid --app-name. #{error.message}"
+        end
+
         # Rails can report a Thor::Error with exit status zero. Fail before
         # writing either file so automated installers can retry with the default strategy.
         def validate_clone_adapter!
