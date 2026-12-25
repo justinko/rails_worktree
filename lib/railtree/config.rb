@@ -16,7 +16,7 @@ module Railtree
     TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
     ISOLATION_KEYS = %w[cache active_job action_cable].freeze
     SERVER_KEYS = %w[portless port_range command hostname services].freeze
-    SETUP_KEYS = %w[command link_files require_master_key seed notes].freeze
+    SETUP_KEYS = %w[command link_files require_master_key seed notes provision].freeze
     DATABASE_KEYS = %w[strategy prune external clone seeded].freeze
     CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
@@ -80,6 +80,7 @@ module Railtree
 
     def portless? = @portless
     def require_master_key? = @require_master_key
+    def provision? = @provision
     def seed? = @seed
     def database? = @database
     def prune? = @prune
@@ -188,6 +189,7 @@ module Railtree
           raise Error, "setup.link_files must be a list of relative file paths"
         end
         @require_master_key = validate_boolean!(setup.fetch("require_master_key", false), "setup.require_master_key")
+        @provision = validate_boolean!(setup.fetch("provision", false), "setup.provision")
         @seed = validate_boolean!(setup.fetch("seed", false), "setup.seed")
         @notes = Array(setup.fetch("notes", []))
         unless @notes.all?(String)

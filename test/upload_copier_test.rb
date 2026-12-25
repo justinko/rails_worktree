@@ -194,7 +194,10 @@ class UploadCopierTest < Minitest::Test
     connection(@source) do |db|
       db.exec("UPDATE active_storage_blobs SET service_name = CASE key WHEN 'aaaa' THEN 'local_mirror' ELSE 'remote_mirror' END")
     end
-    assert_includes run_ok(@linked, "setup"), "Copied 1 local upload"
+    output = run_ok(@linked, "setup")
+    assert_includes output, "Copied 1 local upload"
+    assert_includes output, "may still be shared"
+    assert_includes output, "secondary mirrors"
     assert_equal "local", File.read(path(@linked, "aaaa"))
     refute File.exist?(path(@linked, "bbbb", "covers"))
   end

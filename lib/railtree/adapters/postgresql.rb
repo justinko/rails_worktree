@@ -81,12 +81,17 @@ module Railtree
         end
       end
 
-      def mark_copy(metadata, connection, target, oid, source, primary:, seeded: false)
+      def mark_copy(metadata, connection, target, oid, source, primary:, seeded: false, app: Railtree.config.name)
         options = Rails.application.config.try(:railtree)
         prepare = options&.prepare_primary_clone
         if primary && prepare
           stamp = preparation_stamp(connection, target, oid)
-          raise Error, "prepare_primary_clone failed" if prepare.call(connection) == false
+          result = if prepare.arity == 2
+            prepare.call(connection, Target.new(app, Railtree.identity, "development"))
+          else
+            prepare.call(connection)
+          end
+          raise Error, "prepare_primary_clone failed" if result == false
           metadata[:railtree_prepared_primary] = stamp
         elsif seeded && options&.seeded_template_safe_to_copy == true
           metadata[:railtree_prepared_primary] = "seeded:#{source}:#{preparation_stamp(connection, target, oid)}"

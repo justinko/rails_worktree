@@ -10,6 +10,7 @@ end
 require_relative "git_worktree"
 require_relative "portless"
 require_relative "config"
+require_relative "target"
 require_relative "state_store"
 require_relative "database_urls"
 
@@ -71,7 +72,7 @@ module Railtree
     # there cannot flush keys belonging to linked checkouts.
     def resource_namespace
       return unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && Config.configured?(Rails.root)
-      [config.name, identity || "main", Rails.env].join("_")
+      Target.new(config.name, identity, Rails.env).resource_namespace
     end
 
     # Use the same prefix and delimiter as the producer, including app settings.

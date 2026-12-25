@@ -288,7 +288,7 @@ module Railtree
               raise Error, "Template restore failed"
             end
           end
-          @adapter.mark_copy(metadata, db, @target, oid, @name, primary: true, seeded: true)
+          @adapter.mark_copy(metadata, db, @target, oid, @name, primary: true, seeded: true, app: @settings.name)
         end
       end
   end

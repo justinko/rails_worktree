@@ -167,7 +167,17 @@ module PostgreSQL
             ENV["PREPARE_CLONE"] != "reject"
           }
         end
-        if ENV["CALLBACK"] == "conn"
+        if ENV["PROVISION"]
+          config.railtree.after_setup = ->(target) {
+            File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "provision #{target.resource_namespace}" }
+            ENV["PROVISION"] != "fail"
+          }
+        end
+        if ENV["CALLBACK"] == "target"
+          config.railtree.before_database_drop = ->(connection, target) {
+            File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "#{target.resource_namespace} #{connection.current_database}" }
+          }
+        elsif ENV["CALLBACK"] == "conn"
           config.railtree.before_database_drop = ->(connection) {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts connection.select_values("SELECT token FROM resources") }
           }

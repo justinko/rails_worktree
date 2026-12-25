@@ -33,6 +33,8 @@ module Railtree
     end
 
     def report
+      warn "Warning: cloned attachments reference non-local or unknown storage. These objects may still be shared." if @shared
+      warn "Warning: secondary mirrors are not copied and may share uploads." if @mirrors
       return if @copied + @existing + @missing == 0
 
       puts "Copied #{@copied} local #{uploads(@copied)} (#{@bytes} bytes) in #{@elapsed.round(3)}s"
@@ -126,10 +128,14 @@ module Railtree
         visited = []
         while service_type(name) == "Mirror"
           raise Error, "Circular Active Storage mirror #{name}" if visited.include?(name)
+          @mirrors = true if Array(@settings.dig(name, "mirrors")).any?
           visited << name
           name = @settings.dig(name, "primary")
         end
-        return unless service_type(name) == "Disk"
+        unless service_type(name) == "Disk"
+          @shared = true
+          return
+        end
 
         disk = ActiveStorage::Service.configure(name, @settings)
         @main ||= @tree.main_root

@@ -126,6 +126,7 @@ module Railtree
       DatabaseUrls.require_isolation!
       raise Error, "Invalid worktree identity" unless /\A[a-z0-9_]{1,8}_[0-9a-f]{8}\z/.match?(identity)
 
+      @target = Target.new(config.name, identity, "development")
       @server = server
       roles ||= self.class.development_roles
       @primary = config.database("development", identity:)
@@ -286,7 +287,11 @@ module Railtree
 
       def invoke_callback(callback, connection)
         reset_models
-        callback.arity.zero? ? callback.call : callback.call(connection)
+        case callback.arity
+        when 0 then callback.call
+        when 2 then callback.call(connection, @target)
+        else callback.call(connection)
+        end
       ensure
         reset_models
       end

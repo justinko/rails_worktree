@@ -6,6 +6,19 @@ class PostgreSQLTest < Minitest::Test
   include RepositoryFixture
   include PostgreSQL
 
+  def test_provision_retries_before_completion_and_cleanup_uses_the_orphan_scope
+    write_config(@linked, "name" => @app, "setup" => { "provision" => true }, "database" => { "prune" => true })
+    assert_failure(/after_setup failed/, @linked, "hook", env: { "PROVISION" => "fail" })
+    refute File.exist?(@store.setup_marker_path)
+    run_ok(@linked, "hook", env: { "PROVISION" => "yes" })
+    assert File.exist?(@store.setup_marker_path)
+    run_ok(@linked, "hook", env: { "PROVISION" => "fail" })
+    remove_linked
+    run_ok(@main, "prune", env: { "CALLBACK" => "target" })
+    scope = database("development")
+    assert_equal ["setup", "provision #{scope}", "setup", "provision #{scope}", "#{scope} #{scope}"], File.readlines(@events, chomp: true)
+  end
+
   def test_custom_setup_with_pruning_requires_registration_from_this_run
     marker = @store.setup_marker_path
     untracked = { "name" => @app, "setup" => { "command" => [ "bin/rails", "db:create", "db:migrate" ] }, "database" => { "prune" => true } }

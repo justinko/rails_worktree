@@ -274,6 +274,7 @@ module Railtree
           test_environment.merge!(copy_environment)
         end
 
+        FileUtils.rm_f(marker_path) if linked_development? && config.provision?
         if config.setup_command
           cleanup("prepare") if config.prune? && linked_development?
           setup_environment.delete("SKIP_TEST_DATABASE")
@@ -312,7 +313,10 @@ module Railtree
           end
         end
 
-        store.touch(marker_path) if linked_development?
+        if linked_development?
+          command("bin/rails", "runner", "Railtree::Target.provision!", out:) if config.provision?
+          store.touch(marker_path)
+        end
       end
 
       def link_files
