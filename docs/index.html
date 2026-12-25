@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Railtree — Full isolation for every Rails worktree</title>
-  <meta name="description" content="Run your Rails app in parallel Git worktrees with separate databases, sessions and local URLs. Extend isolation to Redis, background jobs and more.">
+  <meta name="description" content="Run your Rails app in parallel Git worktrees with separate databases, sessions and local URLs. Each checkout gets its own Redis namespaces and Active Job queue names.">
   <meta name="theme-color" content="#faf8f1">
   <link rel="canonical" href="https://www.justinko.dev/railtree/">
   <meta property="og:type" content="website">
@@ -43,7 +43,7 @@
     <section class="hero" aria-labelledby="title">
       <div>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
-        <p>Railtree gives each Git worktree its own databases, session cookies, and local URL. New installs also separate Redis caches and Action Cable channels.</p>
+        <p>Railtree gives each Git worktree its own databases, session cookies, local URL, Redis cache namespace, Action Cable channels and job queues.</p>
         <div class="actions">
           <a class="primary" href="#quick-start">Get started <svg aria-hidden="true"><use href="#arrow"/></svg></a>
           <div class="snippet gem"><code>gem "railtree"</code></div>
@@ -125,7 +125,7 @@
         <p>Install the gem and run the generator from the main checkout.</p>
         <pre class="snippet"><code>bundle install
 bin/rails generate railtree:install</code></pre>
-        <p id="portless-setup">New installs get a distinct localhost hostname per worktree. Prefer a proxy? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
+        <p id="portless-setup">Each linked worktree gets a distinct localhost hostname. Prefer a proxy? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
 
         <h3>2. Commit the setup</h3>
         <p>Include the generated files so new worktrees have them.</p>
@@ -138,9 +138,9 @@ cd ../checkout
 bin/worktree</code></pre>
         <p>Railtree prepares the databases, prints the URL, and runs your existing <code>bin/dev</code> or falls back to <code>bin/rails server</code>. Your launcher needs to honor <code>PORT</code>.</p>
 
-        <h3 id="namespaces">Extend isolation to Redis and jobs</h3>
-        <p>New installs scope the Rails Redis cache and Redis-backed Action Cable channels by app, worktree and environment. Use <code>Railtree.resource_namespace</code> for your own Redis keys.</p>
-        <p>For background jobs, configure workers to subscribe to <code>Railtree.queue_name(:default)</code> and any other queues you use. Enable <code>isolation.active_job</code> for producers and workers together.</p>
+        <h3 id="namespaces">Connect Redis and job workers</h3>
+        <p>Railtree scopes the Rails Redis cache, Redis-backed Action Cable channels and Active Job queues by app, worktree and environment. Use <code>Railtree.resource_namespace</code> for your own Redis keys.</p>
+        <p>For background jobs, configure workers to subscribe to <code>Railtree.queue_name(:default)</code> and any other queues you use.</p>
         <pre class="snippet"><code>bin/worktree doctor</code></pre>
         <p>Check resolved settings before starting your servers. <a href="https://github.com/justinko/railtree#check-isolation">Review warnings</a> about shared storage, worker subscriptions and custom adapters.</p>
       </div>
@@ -215,7 +215,7 @@ bin/worktree</code></pre>
         </details>
         <details>
           <summary>Do I have to change my Rails configuration?</summary>
-          <p>The installer keeps your existing <code>config/database.yml</code>, <code>bin/setup</code>, and <code>bin/dev</code>. Standard Rails session cookies work automatically. For a custom authentication cookie, use <code>Railtree.suffixed(:session_id)</code>. Existing installs can <a href="#namespaces">opt into the new settings</a>.</p>
+          <p>The installer keeps your existing <code>config/database.yml</code>, <code>bin/setup</code>, and <code>bin/dev</code>. Standard Rails session cookies work automatically. For a custom authentication cookie, use <code>Railtree.suffixed(:session_id)</code>.</p>
         </details>
         <details>
           <summary>What happens when I switch branches?</summary>

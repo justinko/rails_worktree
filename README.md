@@ -25,10 +25,9 @@ The installer adds `config/railtree.yml` and an executable `bin/worktree`. It le
 files in place, including `bin/dev`, `bin/setup`, and `config/database.yml`. Commit the Gemfile,
 lockfile, and generated files so they're available in new worktrees.
 
-Upgrading from `config/worktree.yml`? Move your settings to the
-[nested configuration](#configuration) in `config/railtree.yml` before booting
-Rails. Railtree stops setup and linked development and test boots if it finds
-only the old file.
+Railtree scopes Redis caches, Redis-backed Action Cable channels and Active Job
+queues by default. If you run separate workers, [configure their subscriptions](#redis-background-jobs-and-action-cable)
+before starting them.
 
 ```sh
 git worktree add -b feature ../myapp-feature
@@ -37,7 +36,7 @@ bin/worktree
 ```
 
 Railtree prepares the checkout, prints its URL, and starts your existing `bin/dev` or falls back
-to `bin/rails server`. New installs use a URL like `http://feature-a1b2c3d4.shop.localhost:13452`
+to `bin/rails server`. Linked worktrees use a URL like `http://feature-a1b2c3d4.shop.localhost:13452`
 and a stable port in `server.port_range`
 (`10000..29999` by default) for each linked app. The main checkout defaults to 3000. Override a
 collision with `PORT=4100 bin/worktree`. Your launcher needs to honor `PORT`. Run
@@ -405,10 +404,10 @@ to clear references to resources owned by the source.
 
 ```ruby
 # config/environments/development.rb
-config.railtree.prepare_primary_clone = ->(connection) {
+config.railtree.prepare_primary_clone = ->(connection, _target) {
   connection.execute("UPDATE photos SET storage_key = NULL")
 }
-config.railtree.before_database_drop = -> { Photo.delete_stored_images }
+config.railtree.before_database_drop = ->(_connection, _target) { Photo.delete_stored_images }
 ```
 
 Railtree runs `prepare_primary_clone` once on the verified temporary primary,
@@ -422,7 +421,7 @@ Railtree suffixes the configured session key in linked development checkouts. It
 session store and cookie options and skips API-only apps and disabled sessions.
 
 - `Railtree.suffixed(:session_id)` — appends the worktree identity in linked development checkouts (preserving `Symbol` vs `String`).
-- `Railtree.namespace("cache", separator: ":")` — appends the worktree identity in linked development and test checkouts for Redis keys, cache prefixes, or job queues (returns the input unchanged on main and production).
+- `Railtree.namespace("cart", separator: ":")` — prefixes a custom key with the app, checkout and environment, e.g. `shop_main_development:cart`. Returns the original key outside configured development and test apps.
 - `Railtree.linked?` / `Railtree.current` / `Railtree.identity` — inspect the current worktree.
 - `Railtree.port` / `Railtree.port(:vite)` — deterministic local ports (usable before Rails boots).
 - `Railtree.app_url` / `Railtree.url_options` / `Railtree.service_name` — inspect resolved URLs.
@@ -439,9 +438,10 @@ config.railtree.session_cookie = false # Keep the session key unchanged
 
 ### Redis, background jobs and Action Cable
 
-New installations enable `isolation.cache` and `isolation.action_cable`.
-For an existing installation, add the settings from the configuration below
-to opt in. Omitting the settings keeps your existing prefixes and localhost URLs.
+Railtree enables `isolation.cache`, `isolation.action_cable` and `isolation.active_job`
+in development and test, including on main. A configuration with only `name`
+gets all three. Set an individual option to `false` if your app handles that
+resource separately.
 
 `Railtree.resource_namespace` combines the app name, checkout identity and
 environment. For example, development might use `shop_feature_a1b2c3d4_development`
@@ -452,7 +452,7 @@ development and test apps. Branch switches preserve the namespace.
 | --- | --- |
 | Rails `:redis_cache_store` | Prefixes the existing namespace, including callable namespaces. Main gets its own scope so a normal `Rails.cache.clear` there preserves linked caches. |
 | Action Cable with Redis | Prefixes the configured channel prefix for publishers and subscribers. |
-| Active Job | Set `isolation.active_job: true` to prepend the scope to the existing queue prefix using the configured delimiter. |
+| Active Job | Prepends the scope to the existing queue prefix using the configured delimiter. |
 | Solid Cache, Solid Queue and Solid Cable | Use managed checkout-local database roles. Verify any custom connections separately. |
 | Memory and file caches | Keep the existing stores. Place writable files under the checkout. |
 
@@ -461,8 +461,8 @@ keys and queued jobs remain under their original names. Avoid global Redis
 flushes, explicit cache namespace overrides, and workers that subscribe to
 every queue on a shared backend.
 
-**Worker setup.** Before enabling job prefixes, drain or migrate outstanding
-jobs. Configure each worker to subscribe to the same queues as its producers.
+**Worker setup.** Configure each worker to subscribe to the same queues as
+its producers. Drain or migrate outstanding jobs before changing queue names.
 For example, pass these names to a worker that accepts a list of queues after
 Rails boots.
 
@@ -499,8 +499,8 @@ Make both operations safe to retry. Raising or returning `false` from
 `after_setup` leaves setup incomplete. Raise on cleanup failure. The drop
 callback runs only during verified PostgreSQL cleanup or copy resets with an
 existing primary. For other workflows, arrange separate cleanup. Both
-`before_database_drop` and `prepare_primary_clone` accept a second argument
-with `app`, `identity`, `environment` and `resource_namespace`. During prune,
+`before_database_drop` and `prepare_primary_clone` receive `(connection, target)`.
+The target exposes `app`, `identity`, `environment` and `resource_namespace`. During prune,
 use the supplied target. The calling process may belong to another checkout.
 
 ## Optional integrations
@@ -536,7 +536,7 @@ server:
 isolation:
   cache: true
   action_cable: true
-  active_job: false
+  active_job: true
 
 setup:
   provision: false
@@ -689,15 +689,13 @@ with an exclusive lock and atomic writes. Per-checkout instance and clone state 
 ### Before dropping databases
 
 To release resources recorded in the development primary, set a callback in
-`config/environments/development.rb`. It accepts zero arguments with
-`ActiveRecord::Base` bound to the target, a connection, or a connection and target.
+`config/environments/development.rb`. Railtree passes the verified database
+connection and the checkout that owns it.
 
 ```ruby
-config.railtree.before_database_drop = -> { Photo.delete_stored_images }
-# or:
-config.railtree.before_database_drop = ->(connection) {
+config.railtree.before_database_drop = ->(connection, target) {
   keys = connection.select_values("SELECT storage_key FROM photos WHERE storage_key IS NOT NULL")
-  StorageClient.delete_all(keys)
+  StorageClient.delete_all(keys, namespace: target.resource_namespace)
 }
 ```
 

@@ -4,14 +4,16 @@
 
 ### Worktree isolation
 
-- New installs use distinct localhost subdomains and scope Redis caches and
-  Action Cable channels by app, checkout and environment. Existing installations
-  can opt in. Add named service ports and opt-in Active Job queue prefixes.
+- Use distinct localhost subdomains for linked worktrees and support named
+  service ports. Scope Redis caches, Redis-backed Action Cable channels,
+  Active Job queues and `Railtree.namespace` keys by app, checkout and
+  environment by default. Subscribe workers using `Railtree.queue_name`.
 - Restrict setup to development and test, servers to development and resets to
   linked development. Track checkout ownership without enabling automatic
   deletion. Use `bin/worktree adopt IDENTITY` only after reviewing old data.
 - Add `bin/worktree doctor [--json] [--strict]`, optional provisioning and
-  target-aware clone and cleanup callbacks. Warn about shared storage.
+  shared storage warnings. Both `prepare_primary_clone` and `before_database_drop`
+  now receive `(connection, target)`.
 
 ### Breaking changes (v1.0 redesign)
 
@@ -55,8 +57,7 @@
   `railtree:pre_setup`) and track newly created empty databases via PostgreSQL OID diffs.
 - Detect Git worktrees in pure Ruby by reading `.git` and `commondir` directly,
   avoiding a `git rev-parse` subprocess spawn on every development and test Rails boot.
-- Support optional `(connection)` argument in `config.railtree.before_database_drop`,
-  `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
+- Support `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
   `bin/worktree info [--json]`.
 - Add `Railtree.linked?`, `Railtree.namespace(key, separator: "_")`, and
   `Railtree.port(service = nil, root: nil)` (with deterministic secondary service
