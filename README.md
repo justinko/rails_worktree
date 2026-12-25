@@ -332,11 +332,12 @@ database:
   clone:
     roles: [primary] # Optional, defaults to [primary]
     on_busy: fail    # fail (default) or dump
+    copy_uploads: true # Copy local Active Storage files with the primary
 ```
 
 Cloning is off by default. Leave queue and cache databases off `database.clone.roles`
 to avoid replaying jobs or copying stale entries. Copied rows can still point to shared
-external resources. Railtree leaves uploaded files and Redis data alone.
+external resources, including objects in remote storage. Railtree leaves Redis data alone.
 
 In a linked checkout, `bin/worktree setup` and agent setup hooks copy each missing
 destination before normal setup runs the branch's migrations. If the source doesn't
@@ -356,6 +357,34 @@ Rails development metadata in the source. For `myapp_development`, use
 a different name. The connecting user must own the source, be able to create
 databases, connect to `postgres`, and read `pg_catalog.pg_control_system()`.
 
+### Local Active Storage uploads
+
+Rails already keeps `storage/` and `tmp/` separate when they live under each
+checkout's `Rails.root`. A database clone also needs the files behind its
+attachment records. When Railtree clones the development primary, it copies
+the local files referenced by the cloned Active Storage blobs, including
+tracked variants. Edits and deletions in either checkout stay local.
+
+Railtree reads the configured blob table and uses the worktree's Disk service
+configuration to find the same app-relative paths in the main checkout. For a
+Mirror service, it follows the primary that Rails uses for downloads. It skips
+remote services, secondary mirrors, unrelated files, and caches. Allow space for a full
+copy even on filesystems that support copy-on-write. Set
+`database.clone.copy_uploads: false` to handle uploads yourself.
+
+If neither checkout has the file, setup warns and continues. If only the
+worktree has it, Railtree keeps it only when its size and checksum match the
+blob record. A missing checksum in this case stops setup. Copy errors, symlinks,
+disk roots outside the app, and conflicting files also stop setup. Move
+conflicting files aside before retrying.
+
+Rerunning setup keeps an existing database and skips copying. On
+`bin/worktree reset`, Railtree checks the prepared temporary clone for upload
+conflicts before dropping any checkout databases. It then fills in missing
+local files and publishes that same clone.
+
+### Preparing a cloned primary
+
 If your application uses `before_database_drop`, provide `prepare_primary_clone`
 to clear references to resources owned by the source.
 
@@ -368,7 +397,7 @@ config.railtree.before_database_drop = -> { Photo.delete_stored_images }
 ```
 
 Railtree runs `prepare_primary_clone` once on the verified temporary primary,
-before renaming it or running migrations. Use the supplied connection and
+before copying uploads, renaming it, or running migrations. Use the supplied connection and
 the source schema. Avoid model callbacks and external side effects. Raise or
 return `false` to discard the copy and stop setup.
 
@@ -435,6 +464,7 @@ database: # or `database: false` to disable isolation
   # clone:
   #   roles: [primary]
   #   on_busy: fail # fail | dump
+  #   copy_uploads: true
   # seeded:
   #   seed_file: db/railtree_seeds.rb
   #   dependencies: []

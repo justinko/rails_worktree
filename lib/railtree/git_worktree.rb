@@ -49,16 +49,21 @@ module Railtree
       linked? ? "#{identity.tr("_", "-")}.#{base_name}" : base_name
     end
 
+    def main_root
+      main = inventory.first
+      main.first.delete_prefix("worktree ") unless main.include?("bare")
+    end
+
     def link_file(relative_path)
       return false unless linked?
 
       destination = File.join(app_root, relative_path)
       return false if File.exist?(destination) || File.symlink?(destination)
 
-      main = inventory.first
-      return false if main.include?("bare")
+      main = main_root
+      return false unless main
 
-      source = File.join(main.first.delete_prefix("worktree "), app_root.delete_prefix(root), relative_path)
+      source = File.join(main, app_root.delete_prefix(root), relative_path)
       return false unless File.file?(source)
 
       FileUtils.mkdir_p(File.dirname(destination))

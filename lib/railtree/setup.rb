@@ -8,10 +8,6 @@ module Railtree
   class Setup
     TEMPLATE_ACTIONS = %w[status refresh remove].freeze
 
-    def self.marker_path(worktree, config)
-      StateStore.new(worktree, config).setup_marker_path
-    end
-
     attr_reader :root, :config, :worktree, :environment
 
     def initialize(root, environment: ENV)
@@ -32,7 +28,7 @@ module Railtree
       Dir.chdir(root) do
         @config = Config.load(root)
         @worktree = GitWorktree.new(root)
-        start_server
+        start_server_process
       end
     end
 
@@ -177,10 +173,6 @@ module Railtree
 
       def marker_path
         store.setup_marker_path
-      end
-
-      def start_server
-        start_server_process
       end
 
       def start_server_process

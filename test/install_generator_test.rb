@@ -47,6 +47,7 @@ class InstallGeneratorTest < Minitest::Test
     generate("--database-strategy=clone")
     settings = YAML.safe_load_file(file("config/railtree.yml"))
     assert_equal "clone", settings.dig("database", "strategy")
+    assert_includes File.read(file("config/railtree.yml")), "copy_uploads: false"
     refute settings.dig("database", "prune")
   end
 

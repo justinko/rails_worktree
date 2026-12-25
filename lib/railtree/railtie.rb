@@ -86,26 +86,6 @@ module Railtree
           abort error.message
         end
 
-        task prepare: "db:load_config" do
-          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-            abort "Database copying requires a linked development checkout"
-          end
-          require_relative "databases"
-          Databases.prepare_copy!
-        rescue Railtree::Error => error
-          abort error.message
-        end
-
-        task reset: "db:load_config" do
-          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-            abort "Database copying requires a linked development checkout"
-          end
-          require_relative "databases"
-          Databases.reset!
-        rescue Railtree::Error => error
-          abort error.message
-        end
-
         namespace :template do
           %w[status refresh remove].each do |action|
             task action => "db:load_config" do

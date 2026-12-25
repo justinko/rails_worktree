@@ -24,6 +24,23 @@ class ConfigTest < Minitest::Test
     assert_equal 3, config.template_cache_size
   end
 
+  def test_copy_uploads_defaults_to_enabled_only_for_primary_clones
+    path = File.join(@linked, Railtree::Config::FILE)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "name: shop\n")
+    refute Railtree::Config.load(@linked).copy_uploads?
+    assert Railtree::Config.load(@linked, strategy: "clone").copy_uploads?
+    refute Railtree::Config.load(@linked, strategy: "seeded").copy_uploads?
+
+    config = ->(options) do
+      Railtree::Config.new(@linked, "name" => "shop", "database" => { "strategy" => "clone", "clone" => options })
+    end
+    assert config.call({}).copy_uploads?
+    refute config.call("roles" => [ "queue" ]).copy_uploads?
+    refute config.call("copy_uploads" => false).copy_uploads?
+    assert_raises(Railtree::Error) { config.call("copy_uploads" => "false") }
+  end
+
   def test_rejects_unknown_keys_at_every_level
     [
       { "name" => "shop", "prune" => true },

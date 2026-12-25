@@ -27,42 +27,20 @@ module Railtree
       DatabaseUrls.require_isolation!
       raise Error, "Setup requires a linked development checkout" unless Rails.env.development? && Railtree.current
 
-      copied = Registry.new(Railtree.current, Railtree.config).copied_primary?
-      copy_setup = Railtree.config.copy? || (reset && copied)
-
-      if copy_setup
-        if reset
-          reset!
-        elsif Railtree.config.prune?
-          prepare_cleanup!
-        end
-        prepare_copy! if Railtree.config.copy?
-      elsif Railtree.config.prune?
-        prepare_cleanup!
+      if reset && (Railtree.config.copy? || Registry.new(Railtree.current, Railtree.config).copied_primary?)
+        reset!
+        return false # Rails only needs to prepare the replacement databases.
       end
+
+      prepare_cleanup! if Railtree.config.prune?
+      prepare_copy! if Railtree.config.copy?
+      reset
     end
 
     # Single-boot development setup when Railtree owns database preparation
     # (no custom setup.command and no bin/setup --skip-server).
     def self.setup!(reset: false)
-      DatabaseUrls.require_isolation!
-      raise Error, "Setup requires a linked development checkout" unless Rails.env.development? && Railtree.current
-
-      copied = Registry.new(Railtree.current, Railtree.config).copied_primary?
-      copy_setup = Railtree.config.copy? || (reset && copied)
-
-      if copy_setup
-        if reset
-          reset!
-        elsif Railtree.config.prune?
-          prepare_cleanup!
-        end
-        prepare_copy! if Railtree.config.copy?
-        reset = false
-      elsif Railtree.config.prune?
-        prepare_cleanup!
-      end
-
+      reset = pre_setup!(reset:)
       task_name = reset ? "db:reset" : "db:prepare"
       task = Rake::Task[task_name]
       if Railtree.config.prune? || Railtree.config.copy?
@@ -113,8 +91,13 @@ module Railtree
         SeededTemplate.new.run("validate")
       when "clone"
         require_relative "database_cloner"
-        DatabaseCloner.new.run(validate_only: true)
+        return DatabaseCloner.new.reset { drop_for_reset!(roles) }
       end
+      drop_for_reset!(roles)
+      prepare_copy! if Railtree.config.copy?
+    end
+
+    def self.drop_for_reset!(roles)
       run("prepare") if Railtree.config.prune?
       store = StateStore.new(Railtree.current, Railtree.config)
       FileUtils.rm_f(store.setup_marker_path)
@@ -123,6 +106,7 @@ module Railtree
         databases.drop!(cloned_primary: Registry.primary_clone?(entry), reset: true, &verify)
       end
     end
+    private_class_method :drop_for_reset!
 
     def self.run(action, dry_run: false)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?

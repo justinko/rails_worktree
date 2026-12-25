@@ -11,6 +11,9 @@
   subcommand CLI (`up`, `setup`, `server`, `reset`, `prune [--dry-run]`, `archive`,
   `template status|refresh|remove`, `exec`, `info [--json]`, `hook [claude]`,
   `version`, `help`). Unknown commands and flags fail loudly with a non-zero exit.
+- Replace `Railtree::Server.port` with `Railtree.port` and `Railtree::Setup.marker_path`
+  with `Railtree::StateStore#setup_marker_path`. Remove the standalone `railtree:prepare`
+  and `railtree:reset` tasks. Use `bin/worktree setup` and `bin/worktree reset`.
 - Move all on-disk state under `<common_dir>/railtree/<app>/` and
   `<git_dir>/railtree/<app>/` using versioned JSON (`version: 2`). Remove the
   `clone-v2:` UUID-prefix compatibility hack and legacy `railtree-seeded-v1:`
@@ -29,6 +32,10 @@
 
 ### Improvements
 
+- Copy checkout-local Active Storage uploads when cloning the PostgreSQL development
+  primary. Set `database.clone.copy_uploads: false` to skip the copy. If the source
+  file is missing, an existing upload must match the blob's size and checksum.
+  Conflicts stop setup before reset drops any databases.
 - Extract `Railtree::Adapters::PostgreSQL` using a dedicated isolated
   `ActiveRecord::ConnectionAdapters::ConnectionHandler` for maintenance and
   verification queries. Cleanup releases idle target connections before checking for
