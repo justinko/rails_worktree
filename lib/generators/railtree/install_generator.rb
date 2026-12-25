@@ -64,7 +64,8 @@ module Railtree
 
       def instructions
         say "Run bin/worktree in a linked checkout. Customize setup and startup in #{Config::FILE}."
-        say "For custom authentication cookies, use Railtree.suffixed(:session_id)."
+        say "Use the printed hostname for host-only cookies. For custom cookie keys, use Railtree.suffixed(:session_id)."
+        say "Run bin/worktree doctor in a linked checkout. Match worker subscriptions before enabling isolation.active_job."
         say Portless::INSTALLATION if options[:portless]
         if options[:database_strategy] != "fresh"
           say "Use local PostgreSQL and conventional Railtree names. Review seeds and cleanup callbacks before setup."

@@ -17,6 +17,10 @@ class GeneratedAppTest < Minitest::Test
     assert File.file?(File.join(@linked, "storage/test.sqlite3"))
     refute File.exist?(File.join(@main, "storage/development.sqlite3"))
     run_ok(@linked, "bin/rails", "db:migrate")
+    report = JSON.parse(run_ok(@linked, "bin/worktree", "doctor", "--json", "--strict"))
+    assert_equal 0, report.fetch("errors")
+    assert_equal 0, report.fetch("warnings")
+    assert_empty %w[development test hostname session cache checkout] - report.fetch("checks").map { |item| item["check"] }
   end
 
   def test_api_without_active_record

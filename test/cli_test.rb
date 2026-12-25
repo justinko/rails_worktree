@@ -48,6 +48,27 @@ class CLITest < Minitest::Test
     end
   end
 
+  def test_doctor_hides_application_output_and_never_marks_the_checkout
+    FileUtils.mkdir_p(File.join(@linked, "bin"))
+    script = File.join(@linked, "bin/rails")
+    File.write(script, "#!#{RbConfig.ruby}\nputs 'private-marker'\nwarn 'private-marker'\nexit 1\n")
+    File.chmod(0o755, script)
+    output, status = run_cli(@linked, "doctor", "--json")
+    refute status.success?
+    refute_includes output, "private-marker"
+    assert_equal 1, JSON.parse(output).fetch("errors")
+    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("railtree"))
+    File.write(script, "#!#{RbConfig.ruby}\nputs 'RAILTREE_CHECKS=[]'\n")
+    output, status = run_cli(@linked, "doctor")
+    assert status.success?, output
+    assert_includes output, "WARN"
+    refute run_cli(@linked, "doctor", "--strict").last.success?
+    File.write(File.join(@linked, "config/railtree.yml"), "name: shop\nserver:\n  services: [vite]\n  port_range: [11111, 11111]\n")
+    output, status = run_cli(@linked, "doctor", "--json")
+    refute status.success?
+    assert_equal 1, JSON.parse(output).fetch("errors")
+  end
+
   def test_unknown_commands_and_flags_exit_nonzero
     [ [ "--unknown" ], [ "--skip-server" ], [ "bogus" ], [ "server", "--reset" ],
       [ "archive", "--dry-run" ], [ "template", "forget" ], [ "template", "status", "extra" ],

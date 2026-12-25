@@ -2,10 +2,21 @@
 
 ## Unreleased
 
+### Worktree isolation
+
+- New installs use distinct localhost subdomains and scope Redis caches and
+  Action Cable channels by app, checkout and environment. Existing installations
+  can opt in. Add named service ports and opt-in Active Job queue prefixes.
+- Restrict setup to development and test, servers to development and resets to
+  linked development. Track checkout ownership without enabling automatic
+  deletion. Use `bin/worktree adopt IDENTITY` only after reviewing old data.
+- Add `bin/worktree doctor [--json] [--strict]`, optional provisioning and
+  target-aware clone and cleanup callbacks. Warn about shared storage.
+
 ### Breaking changes (v1.0 redesign)
 
 - Rename `config/worktree.yml` to `config/railtree.yml` with a strictly validated
-  nested schema (`name`, `server`, `setup`, `database`, `database.clone`,
+  nested schema (`name`, `server`, `isolation`, `setup`, `database`, `database.clone`,
   `database.seeded`). Unknown keys now raise `Railtree::Error`.
 - Replace mixed `bin/worktree` flags and colon commands with an `OptionParser`-backed
   subcommand CLI (`up`, `setup`, `server`, `reset`, `prune [--dry-run]`, `archive`,

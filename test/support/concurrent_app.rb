@@ -29,6 +29,10 @@ module ConcurrentApp
           run_ok(root, "bin/worktree", "setup")
           start_app(root)
         end
+        checks = JSON.parse(run_ok(@linked, "bin/worktree", "doctor", "--json")).fetch("checks")
+        %w[cache cable hostname development test].each do |name|
+          assert checks.any? { |item| item["check"] == name && item["status"] == "pass" }, checks.inspect
+        end
         options = Selenium::WebDriver::Chrome::Options.new
         options.add_argument("--headless")
         options.add_argument("--no-proxy-server")

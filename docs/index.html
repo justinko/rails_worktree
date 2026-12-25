@@ -43,7 +43,7 @@
     <section class="hero" aria-labelledby="title">
       <div>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
-        <p>Railtree gives each Git worktree its own databases, session cookies, and local URL. Use its unique ID to isolate Redis keys and job queues.</p>
+        <p>Railtree gives each Git worktree its own databases, session cookies, and local URL. New installs also separate Redis caches and Action Cable channels.</p>
         <div class="actions">
           <a class="primary" href="#quick-start">Get started <svg aria-hidden="true"><use href="#arrow"/></svg></a>
           <div class="snippet gem"><code>gem "railtree"</code></div>
@@ -83,7 +83,7 @@
             </div>
             <div>
               <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Redis</dt>
-              <dd id="redis">shop:checkout_1d38a909:*</dd>
+              <dd id="redis">shop_checkout_1d38a909_development:*</dd>
             </div>
             <div>
               <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>Portless</dt>
@@ -95,7 +95,7 @@
             </div>
             <div>
               <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.5M7 17h.5"/></svg>Job queue</dt>
-              <dd id="queue">shop_checkout_1d38a909_default</dd>
+              <dd id="queue">shop_checkout_1d38a909_development_default</dd>
             </div>
           </dl>
         </div>
@@ -107,7 +107,7 @@
         </div>
         <div>
           <h3>Configured in this example</h3>
-          <p>Enable <a href="#portless-setup">Portless</a> for named URLs. Use <a href="#namespaces"><code>Railtree.identity</code></a> to give Redis keys and job queues a prefix per worktree, so one checkout won’t read another’s cache or process its jobs.</p>
+          <p>This example uses <a href="#portless-setup">Portless</a> and <a href="#namespaces">job queue prefixes</a>. Each worker listens to its own checkout’s queues.</p>
         </div>
       </div>
     </section>
@@ -125,7 +125,7 @@
         <p>Install the gem and run the generator from the main checkout.</p>
         <pre class="snippet"><code>bundle install
 bin/rails generate railtree:install</code></pre>
-        <p id="portless-setup">Prefer named URLs? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
+        <p id="portless-setup">New installs get a distinct localhost hostname per worktree. Prefer a proxy? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
 
         <h3>2. Commit the setup</h3>
         <p>Include the generated files so new worktrees have them.</p>
@@ -139,11 +139,10 @@ bin/worktree</code></pre>
         <p>Railtree prepares the databases, prints the URL, and runs your existing <code>bin/dev</code> or falls back to <code>bin/rails server</code>. Your launcher needs to honor <code>PORT</code>.</p>
 
         <h3 id="namespaces">Extend isolation to Redis and jobs</h3>
-        <p>In your app’s development configuration, derive a prefix from the checkout path. The main checkout has no worktree identity, so give it a stable name.</p>
-        <pre class="snippet"><code>tree = Railtree.identity || "main"
-redis_prefix = "shop:#{tree}:"
-queue_name = "shop_#{tree}_default"</code></pre>
-        <p>Replace <code>shop</code> with your app name. Use the prefix on every Redis key, and configure both your job producers and workers to use the same queue name. Railtree leaves these connections to your app.</p>
+        <p>New installs scope the Rails Redis cache and Redis-backed Action Cable channels by app, worktree and environment. Use <code>Railtree.resource_namespace</code> for your own Redis keys.</p>
+        <p>For background jobs, configure workers to subscribe to <code>Railtree.queue_name(:default)</code> and any other queues you use. Enable <code>isolation.active_job</code> for producers and workers together.</p>
+        <pre class="snippet"><code>bin/worktree doctor</code></pre>
+        <p>Check resolved settings before starting your servers. <a href="https://github.com/justinko/railtree#check-isolation">Review warnings</a> about shared storage, worker subscriptions and custom adapters.</p>
       </div>
     </section>
 
@@ -216,7 +215,7 @@ queue_name = "shop_#{tree}_default"</code></pre>
         </details>
         <details>
           <summary>Do I have to change my Rails configuration?</summary>
-          <p>The installer keeps your existing <code>config/database.yml</code>, <code>bin/setup</code>, and <code>bin/dev</code>. Standard Rails session cookies work automatically. For a custom authentication cookie, use <code>Railtree.suffixed(:session_id)</code>. External services like Redis need <a href="#namespaces">app configuration</a>.</p>
+          <p>The installer keeps your existing <code>config/database.yml</code>, <code>bin/setup</code>, and <code>bin/dev</code>. Standard Rails session cookies work automatically. For a custom authentication cookie, use <code>Railtree.suffixed(:session_id)</code>. Existing installs can <a href="#namespaces">opt into the new settings</a>.</p>
         </details>
         <details>
           <summary>What happens when I switch branches?</summary>
