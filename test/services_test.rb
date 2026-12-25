@@ -17,14 +17,21 @@ class ServicesTest < Minitest::Test
   def test_initializer_queue_settings_keep_workers_and_producers_scoped
     [@main, @linked].each do |dir|
       FileUtils.mkdir_p(File.join(dir, "config/initializers"))
+      FileUtils.mkdir_p(File.join(dir, "app/jobs"))
       File.write(File.join(dir, "config/initializers/queues.rb"), <<~RUBY)
         #{"ActiveJob::Base" if dir == @linked}
         Rails.application.config.active_job.queue_name_prefix = "reports"
         Rails.application.config.active_job.queue_name_delimiter = "-"
       RUBY
-      scope, _, queue, subscription = inspect_app(dir, "shop", "development")
+      File.write(File.join(dir, "app/jobs/eager_job.rb"), <<~RUBY)
+        class EagerJob < ActiveJob::Base
+          queue_as :mail
+        end
+      RUBY
+      scope, _, queue, subscription, _, eager_queue = inspect_app(dir, "shop", "development", eager_load: true)
       assert_equal "#{scope}-reports-mail", queue
       assert_equal queue, subscription
+      assert_equal queue, eager_queue
     end
   end
 
@@ -45,7 +52,7 @@ class ServicesTest < Minitest::Test
   end
 
   private
-    def inspect_app(dir, name, env, isolation = nil)
+    def inspect_app(dir, name, env, isolation = nil, eager_load: false)
       FileUtils.mkdir_p(File.join(dir, "config"))
       settings = { "name" => name }
       settings["isolation"] = isolation if isolation
@@ -58,7 +65,7 @@ class ServicesTest < Minitest::Test
         require "railtree"
         class Shop < Rails::Application
           config.root = Dir.pwd
-          config.eager_load = false
+          config.eager_load = ENV["EAGER_LOAD"] == "1"
           config.logger = Logger.new(nil)
           config.cache_store = :redis_cache_store, { namespace: -> { "tenant" } }
           config.active_job.queue_name_delimiter = "."
@@ -71,10 +78,12 @@ class ServicesTest < Minitest::Test
         class ExampleJob < ActiveJob::Base
           queue_as :mail
         end
-        puts JSON.generate([Railtree.resource_namespace, Rails.cache.options.fetch(:namespace).call,
-          ExampleJob.new.queue_name, Railtree.queue_name(:mail), ActionCable.server.config.cable[:channel_prefix]])
+        result = [Railtree.resource_namespace, Rails.cache.options.fetch(:namespace).call,
+          ExampleJob.new.queue_name, Railtree.queue_name(:mail), ActionCable.server.config.cable[:channel_prefix]]
+        result << EagerJob.new.queue_name if ENV["EAGER_LOAD"] == "1"
+        puts JSON.generate(result)
       APP
-      output, status = Open3.capture2e({ "RAILS_ENV" => env, "SECRET_KEY_BASE" => "example" },
+      output, status = Open3.capture2e({ "RAILS_ENV" => env, "SECRET_KEY_BASE" => "example", "EAGER_LOAD" => (eager_load ? "1" : "0") },
         RbConfig.ruby, "-I", LIB, "-rbundler/setup", "-e", script, chdir: dir)
       assert status.success?, output
       JSON.parse(output.lines.last)

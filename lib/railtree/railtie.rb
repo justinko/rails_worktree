@@ -33,19 +33,14 @@ module Railtree
       next unless scope && Railtree.config.isolation.active_job?
       jobs = app.config.active_job
       # Rails copies the options when Active Job loads. Scope early job classes
-      # immediately, then pick up any later changes from config/initializers.
+      # immediately; railtree.jobs.finalize reconciles initializer overrides
+      # before to_prepare callbacks and eager loading cache literal queue names.
       prefix = -> { [ scope, jobs.queue_name_prefix.presence ].compact.join(jobs.queue_name_delimiter || "_") }
-      loaded_base = final_prefix = nil
+      state = { loaded_base: nil, final_prefix: nil, prefix: }
+      Railtree::Railtie.job_scoping[app] = state
       ActiveSupport.on_load(:active_job) do
-        loaded_base = self
-        self.queue_name_prefix = final_prefix || prefix.call
-      end
-      app.config.after_initialize do
-        final_prefix = jobs.queue_name_prefix = prefix.call
-        if loaded_base
-          loaded_base.queue_name_prefix = final_prefix
-          loaded_base.queue_name_delimiter = jobs.queue_name_delimiter || "_"
-        end
+        state[:loaded_base] = self
+        self.queue_name_prefix = state[:final_prefix] || prefix.call
       end
     end
 
@@ -58,6 +53,10 @@ module Railtree
           self.cable = cable.merge(channel_prefix: [ scope, cable[:channel_prefix] ].compact.join(":"))
         end
       end
+    end
+
+    def self.job_scoping
+      @job_scoping ||= {}.compare_by_identity
     end
 
     def self.verify_checkout!
@@ -142,8 +141,21 @@ module Railtree
     end
 
     # A Railtie depending on a Rails finisher pulls the main autoloader ahead
-    # of config/initializers. Register this on the application, after its engines.
+    # of config/initializers. Register these on the application, after its engines.
     config.before_configuration do |application|
+      application.initializer "railtree.jobs.finalize", after: :setup_main_autoloader, before: :run_prepare_callbacks do |app|
+        state = Railtree::Railtie.job_scoping.delete(app)
+        next unless state
+
+        jobs = app.config.active_job
+        final_prefix = jobs.queue_name_prefix = state[:prefix].call
+        state[:final_prefix] = final_prefix
+        if (base = state[:loaded_base])
+          base.queue_name_prefix = final_prefix
+          base.queue_name_delimiter = jobs.queue_name_delimiter || "_"
+        end
+      end
+
       next unless Rails.env.development?
 
       application.initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|
