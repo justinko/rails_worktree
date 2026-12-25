@@ -155,7 +155,7 @@ module Railtree
         server = raw.nil? ? {} : raw
         check_keys!(server, SERVER_KEYS, "server")
         @portless = validate_boolean!(server.fetch("portless", false), "server.portless")
-        @hostname = server.fetch("hostname", "localhost")
+        @hostname = server.fetch("hostname", "worktree")
         unless %w[localhost worktree].include?(hostname)
           raise Error, "server.hostname must be localhost or worktree"
         end
