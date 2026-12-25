@@ -90,11 +90,15 @@ class ConfigTest < Minitest::Test
     end
   end
 
-  def test_validates_booleans_port_range_and_cache_size
+  def test_validates_booleans_port_range_cache_size_and_setup_lists
     [
       { "name" => "shop", "server" => { "portless" => "true" } },
       { "name" => "shop", "server" => { "port_range" => [ 80, 90 ] } },
       { "name" => "shop", "server" => { "port_range" => [ 20_000, 10_000 ] } },
+      { "name" => "shop", "setup" => { "link_files" => "config/master.key" } },
+      { "name" => "shop", "setup" => { "link_files" => nil } },
+      { "name" => "shop", "setup" => { "notes" => "Start jobs" } },
+      { "name" => "shop", "setup" => { "notes" => nil } },
       { "name" => "shop", "database" => { "prune" => "false" } },
       { "name" => "shop", "database" => { "strategy" => "seeded", "seeded" => { "cache_size" => 0 } } },
       { "name" => "shop", "database" => { "strategy" => "seeded", "seeded" => { "cache_size" => 99 } } }

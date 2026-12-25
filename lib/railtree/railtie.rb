@@ -98,6 +98,12 @@ module Railtree
       raise Error, "after_setup failed" if callback.call(target) == false
     end
 
+    def self.cli_provision!
+      provision!
+    rescue Error => error
+      abort error.message
+    end
+
     config.before_initialize do |app|
       Railtree::Railtie.verify_checkout!
       options = app.config.railtree

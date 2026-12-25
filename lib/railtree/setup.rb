@@ -3,16 +3,13 @@ require "securerandom"
 require_relative "workspace"
 
 module Railtree
-  # Prepares a checkout for development (invoked by Railtree::CLI / bin/worktree).
+  # Prepares a checkout for development (invoked by Railtree::Workspace / Railtree::CLI).
   # Orca, Codex, and Claude Code run it for new worktrees; it is also safe to rerun by hand.
   class Setup
-    attr_reader :root, :environment, :stdout, :stderr
+    attr_reader :workspace
 
-    def initialize(root, environment: ENV, stdout: $stdout, stderr: $stderr)
-      @root = File.expand_path(root)
-      @environment = environment
-      @stdout = stdout
-      @stderr = stderr
+    def initialize(workspace)
+      @workspace = workspace
     end
 
     def up(reset: false, strategy: nil)
@@ -26,30 +23,29 @@ module Railtree
     private
       def run(reset:, strategy:, agent_hook: false, start_server: false)
         DatabaseUrls.require_isolation!
-        workspace = Workspace.new(root, environment:, stdout:, stderr:, strategy:)
         raise Error, "Setup requires development or test" unless ISOLATED_ENVIRONMENTS.include?(workspace.rails_env)
         raise Error, "The server requires development" if start_server && !workspace.development?
 
         workspace.in_root do
-          validate_options!(workspace, reset:, strategy:)
-          return if agent_hook && !needs_agent_setup?(workspace)
+          validate_options!(reset:, strategy:)
+          return if agent_hook && !needs_agent_setup?
 
           if workspace.config.database.enabled? && ISOLATED_ENVIRONMENTS.include?(workspace.rails_env) && workspace.worktree.linked?
-            DatabaseUrls.check_management!(environment)
+            DatabaseUrls.check_management!(workspace.environment)
           end
 
-          progress_io = agent_hook ? stderr : stdout
+          progress_io = agent_hook ? workspace.stderr : workspace.stdout
           child_out = agent_hook ? :err : :out
           app_url = nil
 
           workspace.with_checkout_lock do
-            return if agent_hook && !needs_agent_setup?(workspace)
+            return if agent_hook && !needs_agent_setup?
             workspace.link_files if workspace.development?
-            claim_or_reclaim!(workspace, out: child_out)
-            app_url = prepare(workspace, reset:, out: child_out)
+            claim_or_reclaim!(out: child_out)
+            app_url = prepare(reset:, out: child_out)
           end
 
-          report(workspace, app_url)
+          report(app_url)
 
           if start_server
             progress_io.puts "\n== Starting development server =="
@@ -59,7 +55,7 @@ module Railtree
         end
       end
 
-      def validate_options!(workspace, reset:, strategy:)
+      def validate_options!(reset:, strategy:)
         config = workspace.config
         if reset
           raise Error, "Reset requires a linked development checkout" unless workspace.linked_development?
@@ -72,7 +68,7 @@ module Railtree
         end
       end
 
-      def claim_or_reclaim!(workspace, out:)
+      def claim_or_reclaim!(out:)
         workspace.registry.claim!
       rescue Registry::Replacement
         unless workspace.linked_development? && workspace.config.database.prune? && workspace.registry.registered_server?
@@ -82,14 +78,14 @@ module Railtree
         workspace.registry.claim!
       end
 
-      def needs_agent_setup?(workspace)
+      def needs_agent_setup?
         workspace.linked_development? && !File.exist?(workspace.marker_path)
       end
 
-      def prepare(workspace, reset:, out:)
+      def prepare(reset:, out:)
         config = workspace.config
         db = config.database
-        app_url = config.url(workspace.worktree, environment:) if workspace.development?
+        app_url = config.url(workspace.worktree, environment: workspace.environment) if workspace.development?
 
         copy_setup = workspace.linked_development? && (db.copy? || (reset && workspace.registry.copied_primary?))
         setup_environment = workspace.linked_development? ? { "SKIP_TEST_DATABASE" => "1" } : {}
@@ -102,20 +98,20 @@ module Railtree
         FileUtils.rm_f(workspace.marker_path) if workspace.linked_development? && config.setup.provision?
 
         if config.setup.command
-          prepare_custom(workspace, setup_environment, out:)
+          prepare_custom(setup_environment, out:)
         elsif db.enabled?
-          prepare_managed(workspace, reset:, copy_setup:, setup_environment:, test_environment:, out:)
+          prepare_managed(reset:, copy_setup:, setup_environment:, test_environment:, out:)
         end
 
         if workspace.linked_development?
-          workspace.run_command({}, "bin/rails", "runner", "Railtree::Railtie.provision!", out:) if config.setup.provision?
+          workspace.run_command({}, "bin/rails", "runner", "Railtree::Railtie.cli_provision!", out:) if config.setup.provision?
           workspace.store.touch(workspace.marker_path)
         end
 
         app_url
       end
 
-      def prepare_custom(workspace, setup_environment, out:)
+      def prepare_custom(setup_environment, out:)
         workspace.run_cleanup("prepare", out:) if workspace.config.database.prune? && workspace.linked_development?
         setup_environment.delete("SKIP_TEST_DATABASE")
         if workspace.config.database.prune? && workspace.linked_development?
@@ -126,7 +122,7 @@ module Railtree
         workspace.registry.verify_setup!(setup_id) if setup_id
       end
 
-      def prepare_managed(workspace, reset:, copy_setup:, setup_environment:, test_environment:, out:)
+      def prepare_managed(reset:, copy_setup:, setup_environment:, test_environment:, out:)
         config = workspace.config
         has_bin_setup = File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
         if has_bin_setup
@@ -158,15 +154,16 @@ module Railtree
 
       def warn_unsupported_bin_setup
         if File.exist?("bin/setup")
-          stderr.puts "Skipping bin/setup without --skip-server support. Set setup.command to customize setup."
+          workspace.stderr.puts "Skipping bin/setup without --skip-server support. Set setup.command to customize setup."
         end
       end
 
-      def report(workspace, app_url)
+      def report(app_url)
         return unless workspace.development?
 
         config = workspace.config
         identity = workspace.worktree.identity if workspace.worktree.linked?
+        stdout = workspace.stdout
         stdout.puts
         stdout.puts "Worktree: #{identity}" if identity
         if config.database.prune? && identity

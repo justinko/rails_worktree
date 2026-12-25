@@ -7,7 +7,6 @@ module Railtree
   # launchers can read it before Bundler has loaded Rails.
   class Config
     FILE = "config/railtree.yml"
-    LEGACY_FILE = "config/worktree.yml"
     MASTER_KEY = "config/master.key"
 
     STRATEGIES = %w[fresh clone seeded].freeze
@@ -27,6 +26,10 @@ module Railtree
     DURATION_UNITS = { "s" => 1, "m" => 60, "h" => 3600, "d" => 86_400 }.freeze
 
     Server = Data.define(:hostname, :portless, :port_range, :command, :services) do
+      def self.port_env_key(service)
+        "#{service.to_s.upcase.tr("-", "_")}_PORT"
+      end
+
       def portless? = portless
       def worktree_hostname? = hostname == "worktree"
     end
@@ -85,11 +88,7 @@ module Railtree
     attr_reader :name, :server, :isolation, :setup, :database
 
     def self.configured?(root)
-      return true if File.file?(File.join(root, FILE))
-      if File.file?(File.join(root, LEGACY_FILE))
-        raise Error, "Migrate #{LEGACY_FILE} to the nested settings in #{FILE} before using Railtree."
-      end
-      false
+      File.file?(File.join(root, FILE))
     end
 
     def self.load(root, strategy: nil)
@@ -130,7 +129,7 @@ module Railtree
       min, max = server.port_range
       span = max - min + 1
       if service
-        env_key = "#{service.to_s.upcase.tr("-", "_")}_PORT"
+        env_key = Server.port_env_key(service)
         default = min + Digest::SHA256.hexdigest("#{worktree.app_root}\0#{service}")[0, 8].to_i(16) % span
         primary = port(worktree, environment:)
         default = min + ((default - min + 1) % span) if default == primary && span > 1
@@ -238,8 +237,8 @@ module Railtree
         command = settings["command"]
         validate_command!(command, "setup.command")
 
-        link_files = Array(settings.fetch("link_files", [ MASTER_KEY ]))
-        unless link_files.all?(String)
+        link_files = settings.fetch("link_files", [ MASTER_KEY ])
+        unless link_files.is_a?(Array) && link_files.all?(String)
           raise Error, "setup.link_files must be a list of relative file paths"
         end
 
@@ -247,18 +246,18 @@ module Railtree
         provision = validate_boolean!(settings.fetch("provision", false), "setup.provision")
         seed = validate_boolean!(settings.fetch("seed", false), "setup.seed")
 
-        notes = Array(settings.fetch("notes", []))
-        unless notes.all?(String)
+        notes = settings.fetch("notes", [])
+        unless notes.is_a?(Array) && notes.all?(String)
           raise Error, "setup.notes must be a list of strings"
         end
 
         Setup.new(
           command: command&.dup&.freeze,
-          link_files: link_files.freeze,
+          link_files: link_files.dup.freeze,
           require_master_key:,
           provision:,
           seed:,
-          notes: notes.freeze
+          notes: notes.dup.freeze
         )
       end
 
@@ -306,10 +305,10 @@ module Railtree
         database
       end
 
-      def database_roles(db, key)
-        roles = db.fetch(key, [])
-        unless roles.is_a?(Array) && roles.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
-          raise Error, "Use a list of role names for database.#{key}, e.g. [legacy]."
+      def database_roles(hash, key, default: [], allow_empty: true, message: "Use a list of role names for database.#{key}, e.g. [legacy].")
+        roles = hash.fetch(key, default)
+        unless roles.is_a?(Array) && (allow_empty || roles.any?) && roles.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
+          raise Error, message
         end
         roles
       end
@@ -329,10 +328,8 @@ module Railtree
           raise Error, "Choose database.clone.on_busy: fail or dump"
         end
 
-        roles = clone.fetch("roles", [ "primary" ])
-        unless roles.is_a?(Array) && roles.any? && roles.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
-          raise Error, "Use a list of development roles for database.clone.roles, e.g. [primary]."
-        end
+        roles = database_roles(clone, "roles", default: [ "primary" ], allow_empty: false,
+          message: "Use a list of development roles for database.clone.roles, e.g. [primary].")
 
         Clone.new(roles: roles.dup.freeze, on_busy:, copy_uploads:)
       end

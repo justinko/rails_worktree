@@ -54,18 +54,6 @@ class RegistryTest < Minitest::Test
     assert replacement.claim!
   end
 
-  def test_standalone_claim_prevents_registering_a_new_owner
-    claim = File.join(@store.shared_dir, "claims", "#{@tree.identity}.json")
-    @store.write_json(claim, { "instance" => SecureRandom.uuid, "path" => @linked, "primary_clone" => true })
-
-    assert_raises(Railtree::Error) { @linked_registry.claim!(inspect_only: true) }
-    assert_raises(Railtree::Error) { @linked_registry.claim! }
-    assert_raises(Railtree::Error) { @registry.candidates("prune") }
-    assert File.exist?(claim)
-    refute File.exist?(@file)
-    refute File.exist?(@store.checkout_state_path)
-  end
-
   def test_archive_preserves_server_and_roles_until_prune_confirms_removal
     @linked_registry.candidates("prepare")
     @linked_registry.record_setup("123456", %w[queue cable])

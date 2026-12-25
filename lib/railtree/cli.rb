@@ -54,16 +54,16 @@ module Railtree
         @stdout.puts Railtree::VERSION
         0
       when "up"
-        options = parse_setup_options!(args, "up")
-        setup_runner.up(reset: options[:reset], strategy: options[:strategy])
+        options = parse_strategy_options!(args, "up", allow_reset: true)
+        workspace.up(reset: options[:reset], strategy: options[:strategy])
         0
       when "setup"
-        options = parse_setup_options!(args, "setup")
-        setup_runner.setup(reset: options[:reset], strategy: options[:strategy])
+        options = parse_strategy_options!(args, "setup", allow_reset: true)
+        workspace.setup(reset: options[:reset], strategy: options[:strategy])
         0
       when "reset"
-        options = parse_reset_options!(args)
-        setup_runner.setup(reset: true, strategy: options[:strategy])
+        options = parse_strategy_options!(args, "reset")
+        workspace.setup(reset: true, strategy: options[:strategy])
         0
       when "server"
         no_extra_args!(args, "server")
@@ -100,7 +100,7 @@ module Railtree
         0
       when "hook"
         no_extra_args!(args, "hook")
-        setup_runner.setup(agent_hook: true)
+        workspace.setup(agent_hook: true)
         0
       else
         raise Error, "Unknown command: #{command}\n\n#{USAGE}"
@@ -110,10 +110,6 @@ module Railtree
     private
       def workspace
         Workspace.new(@root, environment: @environment, stdout: @stdout, stderr: @stderr)
-      end
-
-      def setup_runner
-        Setup.new(@root, environment: @environment, stdout: @stdout, stderr: @stderr)
       end
 
       def extract_command!(args)
@@ -180,21 +176,10 @@ module Railtree
         result
       end
 
-      def parse_setup_options!(args, command)
+      def parse_strategy_options!(args, command, allow_reset: false)
         options = { reset: false, strategy: nil }
         parse_options!(args, command, value_options: %w[--strategy]) do |opts|
-          opts.on("--reset") { options[:reset] = true }
-          opts.on("--strategy=STRATEGY", String) do |value|
-            raise Error, "Use --strategy=fresh, clone or seeded once" if options[:strategy]
-            options[:strategy] = value
-          end
-        end
-        options
-      end
-
-      def parse_reset_options!(args)
-        options = { strategy: nil }
-        parse_options!(args, "reset", value_options: %w[--strategy]) do |opts|
+          opts.on("--reset") { options[:reset] = true } if allow_reset
           opts.on("--strategy=STRATEGY", String) do |value|
             raise Error, "Use --strategy=fresh, clone or seeded once" if options[:strategy]
             options[:strategy] = value

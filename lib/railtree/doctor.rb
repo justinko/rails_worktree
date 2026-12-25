@@ -15,7 +15,7 @@ module Railtree
     end
 
     def run
-      env = @environment.fetch("RAILS_ENV", @environment.fetch("RACK_ENV", "development"))
+      env = Env.rails_env(@environment)
       unless ISOLATED_ENVIRONMENTS.include?(env)
         return error("environment", "Run doctor in development or test")
       end
@@ -221,10 +221,17 @@ module Railtree
 
       def local_path?(path)
         return false if path.to_s.empty?
-        path = Pathname(File.expand_path(path, Rails.root))
         root = Rails.root.realpath
-        return false unless path.to_s.start_with?("#{root}/")
-        path.ascend do |part|
+        raw = path.to_s
+        app_prefix = "#{Rails.root}/"
+        expanded = if raw.start_with?(app_prefix)
+          File.expand_path(raw.delete_prefix(app_prefix), root)
+        else
+          File.expand_path(raw, root)
+        end
+        candidate = Pathname(expanded)
+        return false unless candidate.to_s.start_with?("#{root}/")
+        candidate.ascend do |part|
           return true if part == root
           return false if part.symlink?
         end

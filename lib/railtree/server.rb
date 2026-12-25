@@ -18,7 +18,7 @@ module Railtree
       ports = {}
       ports["PORT"] = config.port(worktree, environment:) unless config.server.portless?
       config.service_ports(worktree, environment:).each do |service, port|
-        key = "#{service.upcase.tr("-", "_")}_PORT"
+        key = Config::Server.port_env_key(service)
         if (other = ports.key(port))
           raise Error, "#{key} and #{other} both use port #{port}. Set #{key} to a different port."
         end

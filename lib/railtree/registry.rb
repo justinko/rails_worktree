@@ -1,4 +1,5 @@
 require "securerandom"
+require_relative "core"
 require_relative "state_store"
 
 module Railtree
@@ -133,21 +134,13 @@ module Railtree
 
     # Registers live checkouts (unless dry_run) and returns candidate paths.
     def candidates(action, dry_run: false)
-      locked do |entries|
-        paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
-        sync_live!(entries, live) unless dry_run
-        select_candidates(action, entries, paths, live)
-      end
+      with_candidates(action, dry_run:) { |_entries, _live, targets| targets }
     end
 
     # Registers live checkouts (unless dry_run), verifies each candidate, yields
     # (entry, verify), and updates registry state on verified completion.
     def cleanup(action, dry_run: false)
-      locked do |entries|
-        paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
-        sync_live!(entries, live) unless dry_run
-
-        targets = select_candidates(action, entries, paths, live)
+      with_candidates(action, dry_run:) do |entries, live, targets|
         failed = false
         targets.each do |path|
           entry = entries.fetch(path)
@@ -184,15 +177,16 @@ module Railtree
     end
 
     private
-      def reject_standalone_claim!(identity)
-        path = File.join(@store.shared_dir, "claims", "#{identity}.json")
-        return if @store.missing?(path)
-
-        raise Error, "Existing checkout claim at #{path}. Review database ownership before registering #{identity}."
+      def with_candidates(action, dry_run:)
+        locked do |entries|
+          paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
+          sync_live!(entries, live) unless dry_run
+          targets = select_candidates(action, entries, paths, live)
+          yield entries, live, targets
+        end
       end
 
       def check_claim(entries, adopt: nil, inspect_only: false)
-        reject_standalone_claim!(@tree.identity)
         state_path = @store.checkout_state_path
         state = read_checkout_state(state_path, @root) unless @store.missing?(state_path)
         entry = entries[@root]
@@ -275,7 +269,7 @@ module Railtree
       def read_checkout_state(path, root_path)
         data = @store.read_json(path, invalid_message: "Cannot verify checkout instance for #{root_path}")
         unless data.is_a?(Hash) && data["version"] == SCHEMA_VERSION &&
-            valid_uuid?(data["instance"]) && (data["primary_clone"] == true || data["primary_clone"] == false)
+            valid_uuid?(data["instance"]) && boolean?(data["primary_clone"])
           raise Error, "Cannot verify checkout instance for #{root_path}"
         end
         data
@@ -291,6 +285,10 @@ module Railtree
 
       def valid_uuid?(value)
         value.is_a?(String) && UUID.match?(value)
+      end
+
+      def boolean?(value)
+        value == true || value == false
       end
 
       def select_candidates(action, entries, paths, live)
@@ -329,8 +327,7 @@ module Railtree
         unless entries.all? { |path, entry|
           File.absolute_path(path) == path && entry.is_a?(Hash) &&
             valid_uuid?(entry["instance"]) && entry["identity"] == GitWorktree.identity_for(path) &&
-            (entry["primary_clone"] == true || entry["primary_clone"] == false) &&
-            (entry["managed"] == true || entry["managed"] == false) &&
+            boolean?(entry["primary_clone"]) && boolean?(entry["managed"]) &&
             valid_database_settings?(entry)
         }
           raise Error, "Invalid worktree registration in #{@store.registry_path}"
@@ -367,7 +364,6 @@ module Railtree
               File.dirname(tree.git_dir) == directories && tree.common_dir == @common
             raise Error, "Unexpected Git directory for #{path}"
           end
-          reject_standalone_claim!(tree.identity)
           state_path = @store.checkout_state_path(tree)
           if @store.missing?(state_path)
             if register

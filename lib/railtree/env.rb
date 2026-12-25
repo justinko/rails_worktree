@@ -12,6 +12,10 @@ module Railtree
 
     module_function
 
+    def rails_env(env = ENV)
+      env.fetch("RAILS_ENV", env.fetch("RACK_ENV", "development"))
+    end
+
     def managing?(env = ENV)
       env.key?(SETUP) || env.key?(MANAGEMENT)
     end

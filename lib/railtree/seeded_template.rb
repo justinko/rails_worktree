@@ -1,19 +1,17 @@
 require "digest"
 require "fileutils"
-require "json"
 require "securerandom"
 require_relative "core"
 require_relative "postgresql/workflow"
 require_relative "postgresql/client"
 require_relative "postgresql/copy_guard"
+require_relative "postgresql/template_catalog"
 require_relative "postgresql/template_fingerprint"
 
 module Railtree
   # Sealed development primaries shared by fingerprint across linked checkouts.
   class SeededTemplate
-    TEMPLATE_SCHEMA_VERSION = 2
-
-    Context = Data.define(:managed, :tree, :store, :target, :role, :db_config, :client, :slots)
+    Context = Data.define(:managed, :tree, :store, :target, :role, :db_config, :client, :catalog, :slots)
     BuildPlan = Data.define(:version, :schema_file, :digest, :entries, :match, :state, :slot_name, :previous, :usage)
 
     def self.prepare!(primary:, destination:, name:, dependencies: [], max_age: nil,
@@ -80,12 +78,13 @@ module Railtree
         role = validate_primary!(primary, target, managed:, operation:)
         db_config = role.configuration_hash
         client = PostgreSQL::Client.new(db_config)
+        catalog = PostgreSQL::TemplateCatalog.new(client, artifacts: @artifacts)
         key = Digest::SHA256.hexdigest(File.join(tree.common_dir, @settings.name))[0, 24]
         base = "railtree_template_#{key}"
         # Other branches may have populated slots beyond this branch's limit.
         slots = (1..Config::MAX_CACHE_SIZE).map { |i| i == 1 ? base : "#{base}_#{i}" }.freeze
 
-        Context.new(managed:, tree:, store:, target:, role:, db_config:, client:, slots:)
+        Context.new(managed:, tree:, store:, target:, role:, db_config:, client:, catalog:, slots:)
       end
 
       def validate_primary!(primary, target, managed:, operation:)
@@ -136,7 +135,7 @@ module Railtree
               raise Error, "Use a designated PostgreSQL template database for seeded setup"
             end
           end
-          context.slots.filter_map { |slot| read_metadata(context.client, db, slot) }
+          context.slots.filter_map { |slot| context.catalog.read(db, slot) }
         end
 
         plan = build_plan(context, version, entries)
@@ -221,7 +220,7 @@ module Railtree
       def remove_all(context, db)
         errors = []
         context.slots.each do |slot|
-          entry = read_metadata(context.client, db, slot)
+          entry = context.catalog.read(db, slot)
           remove_database(context, db, slot, entry) if entry
         rescue Error => error
           errors << error.message
@@ -233,7 +232,7 @@ module Railtree
         oid = record.fetch(:oid)
         if record[:name]
           # A displaced database still carries its original slot's comment.
-          raise Error, "Template changed: #{name}" unless read_metadata(context.client, db, name, slot: record[:name]) == record
+          raise Error, "Template changed: #{name}" unless context.catalog.read(db, name, slot: record[:name]) == record
         else
           context.client.verify_temporary!(db, name, oid)
         end
@@ -258,12 +257,12 @@ module Railtree
         published = nil
         context.client.connect("postgres") do |db|
           context.client.verify_temporary!(db, name, oid)
-          raise Error, "Template changed during setup" unless read_metadata(context.client, db, plan.slot_name) == plan.previous
+          raise Error, "Template changed during setup" unless context.catalog.read(db, plan.slot_name) == plan.previous
           Thread.handle_interrupt(Interrupt => :never) do
             backup = publish(context, plan, db, name, oid)
             oid = nil
             remove_database(context, db, backup, plan.previous) if plan.previous
-            published = read_metadata(context.client, db, plan.slot_name)
+            published = context.catalog.read(db, plan.slot_name)
           end
         end
         published
@@ -280,7 +279,7 @@ module Railtree
         oid = method = nil
         context.client.connect("postgres") do |db|
           Thread.handle_interrupt(Interrupt => :never) do
-            raise Error, "Template changed" unless read_metadata(context.client, db, plan.slot_name) == plan.previous
+            raise Error, "Template changed" unless context.catalog.read(db, plan.slot_name) == plan.previous
             method = context.client.template_copy(db, plan.slot_name, name)
             raise Error, "Template busy" unless method
             oid = context.client.database(db, name).fetch("oid")
@@ -292,14 +291,14 @@ module Railtree
 
         context.client.connect("postgres") do |db|
           context.client.verify_temporary!(db, name, oid)
-          raise Error, "Template changed during setup" unless read_metadata(context.client, db, plan.slot_name) == plan.previous
+          raise Error, "Template changed during setup" unless context.catalog.read(db, plan.slot_name) == plan.previous
           Thread.handle_interrupt(Interrupt => :never) do
             Registry.new(context.tree, @settings).protect_primary_clone(context.client.server) if context.managed
             db.transaction do
               context.client.rename_database(db, name, context.target)
               # Count a new build once. A hit becomes recent only if the copy commits.
               if plan.previous[:used] != plan.usage
-                write_metadata(context.client, db, plan.slot_name,
+                context.catalog.write(db, plan.slot_name,
                   slot: plan.slot_name, oid: plan.previous[:oid], used: plan.usage,
                   created: plan.previous[:created], digest: plan.digest)
               end
@@ -320,7 +319,7 @@ module Railtree
         backup = "railtree_previous_#{SecureRandom.hex(12)}"
         db.transaction do
           db.execute("ALTER DATABASE #{db.quote_table_name(name)} ALLOW_CONNECTIONS false")
-          write_metadata(context.client, db, name,
+          context.catalog.write(db, name,
             slot: plan.slot_name, oid:, used: plan.usage,
             created: Time.now.to_i, digest: plan.digest)
           context.client.rename_database(db, plan.slot_name, backup) if plan.previous
@@ -375,59 +374,6 @@ module Railtree
             primary: true, seeded: true, app: @settings.name
           )
         end
-      end
-
-      def write_metadata(client, connection, database_name, slot:, oid:, used:, created:, digest:)
-        payload = JSON.generate({
-          "railtree_template" => TEMPLATE_SCHEMA_VERSION,
-          "server" => client.server,
-          "slot" => slot,
-          "oid" => oid,
-          "used" => used,
-          "artifacts" => !!@artifacts,
-          "created" => created,
-          "digest" => digest
-        })
-        connection.execute("COMMENT ON DATABASE #{connection.quote_table_name(database_name)} IS #{connection.quote(payload)}")
-      end
-
-      def read_metadata(client, connection, name, slot: name)
-        row = client.database(connection, name)
-        return nil unless row
-        oid = row.fetch("oid")
-        raw = connection.select_value(<<~SQL)
-          SELECT shobj_description(oid, 'pg_database') FROM pg_database
-          WHERE oid = #{connection.quote(oid)} AND datname = #{connection.quote(name)} AND NOT datallowconn AND NOT datistemplate
-        SQL
-        parsed = parse_metadata(raw)
-        valid = parsed &&
-          parsed["railtree_template"] == TEMPLATE_SCHEMA_VERSION &&
-          parsed["server"] == client.server &&
-          parsed["slot"] == slot &&
-          parsed["oid"] == oid &&
-          parsed["used"].is_a?(Integer) && parsed["used"].positive? &&
-          (parsed["artifacts"] == true || parsed["artifacts"] == false) &&
-          parsed["created"].is_a?(Integer) && parsed["created"] >= 0 &&
-          parsed["digest"].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(parsed["digest"]) &&
-          row["sessions"].zero?
-        raise Error, "Refusing unverified template #{name}" unless valid
-
-        {
-          name: slot,
-          oid:,
-          files: parsed["artifacts"],
-          used: parsed["used"],
-          created: parsed["created"],
-          digest: parsed["digest"]
-        }
-      end
-
-      def parse_metadata(raw)
-        return nil unless raw.is_a?(String)
-        data = JSON.parse(raw)
-        data if data.is_a?(Hash)
-      rescue JSON::ParserError
-        nil
       end
   end
 end

@@ -383,7 +383,7 @@ class SetupTest < Minitest::Test
     begin
       out = StringIO.new
       err = StringIO.new
-      Railtree::Setup.new(@linked, environment: { "RAILS_ENV" => "development", "RAILS_MASTER_KEY" => "key" }, stdout: out, stderr: err)
+      Railtree::Workspace.new(@linked, environment: { "RAILS_ENV" => "development", "RAILS_MASTER_KEY" => "key" }, stdout: out, stderr: err)
         .setup(agent_hook: true)
       assert_same captured, $stdout
       assert_includes out.string, "App URL:"

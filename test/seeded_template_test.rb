@@ -294,7 +294,7 @@ class SeededTemplateTest < Minitest::Test
     refute_includes names, @target
   end
 
-  def test_mismatched_slot_identity_legacy_string_or_invalid_counter_cannot_authorize_removal
+  def test_mismatched_slot_identity_or_invalid_counter_cannot_authorize_removal
     run_ok(@linked, "template", "refresh")
     parsed = JSON.parse(template_tag(@template))
     oid = template_oid
@@ -303,8 +303,8 @@ class SeededTemplateTest < Minitest::Test
       JSON.generate(parsed.merge("used" => 0)),
       JSON.generate(parsed.merge("oid" => 0)),
       JSON.generate(parsed.merge("server" => "0")),
-      JSON.generate(parsed.merge("railtree_template" => 1)),
-      "railtree-seeded-v1:#{parsed["server"]}:#{@template}:#{oid}:rows:1:#{parsed["digest"]}"
+      JSON.generate(parsed.merge("railtree_template" => 2)),
+      "not-json"
     ]
     invalids.each do |invalid|
       set_tag(@template, invalid)
@@ -686,7 +686,7 @@ class SeededTemplateTest < Minitest::Test
     output, status = run_with_artifacts(@linked)
     assert status.success?, output
     refute_includes output, "Built seeded template"
-    assert_equal 2, JSON.parse(template_tag(@template)).fetch("railtree_template")
+    assert_equal 1, JSON.parse(template_tag(@template)).fetch("railtree_template")
     assert_equal oid, template_oid
     assert_equal [ "seeded" ], tokens(@target)
     assert_equal "seeded", File.read(File.join(@linked, "title"))

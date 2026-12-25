@@ -33,8 +33,23 @@ module Railtree
       @registry ||= Registry.new(worktree, config)
     end
 
+    def with_strategy(strategy)
+      return self if strategy == @strategy
+      self.class.new(root, environment:, stdout:, stderr:, strategy:)
+    end
+
+    def up(reset: false, strategy: nil)
+      require_relative "setup"
+      Setup.new(with_strategy(strategy)).up(reset:, strategy:)
+    end
+
+    def setup(reset: false, strategy: nil, agent_hook: false)
+      require_relative "setup"
+      Setup.new(with_strategy(strategy)).setup(reset:, strategy:, agent_hook:)
+    end
+
     def rails_env
-      environment.fetch("RAILS_ENV", environment.fetch("RACK_ENV", "development"))
+      Env.rails_env(environment)
     end
 
     def development?

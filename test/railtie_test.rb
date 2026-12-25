@@ -75,24 +75,6 @@ class RailtieTest < Minitest::Test
     end
   end
 
-  def test_legacy_config_cannot_silently_disable_database_isolation
-    File.rename(File.join(@linked, "config/railtree.yml"), File.join(@linked, "config/worktree.yml"))
-    File.write(File.join(@linked, "config/database.yml"), <<~YAML)
-      development:
-        adapter: postgresql
-        database: app_development
-      test:
-        adapter: postgresql
-        database: app_test
-    YAML
-    %w[development test].each do |env|
-      output, status = boot_process(@linked, "RAILS_ENV" => env)
-      refute status.success?, output
-      assert_includes output, "config/worktree.yml"
-      assert_includes output, "config/railtree.yml"
-    end
-  end
-
   def test_previously_configured_linked_checkout_refuses_a_missing_configuration
     boot(@linked)
     File.unlink(File.join(@linked, Railtree::Config::FILE))
