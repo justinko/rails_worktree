@@ -1,8 +1,8 @@
 require "test_helper"
-require "railtree/database_cloner"
+require "railtree/postgresql/cloner"
 
 class DatabaseDisconnectTest < Minitest::Test
-  class Adapter < Railtree::Adapters::PostgreSQL
+  class Client < Railtree::PostgreSQL::Client
     attr_reader :delays
 
     def initialize(*observations)
@@ -21,14 +21,14 @@ class DatabaseDisconnectTest < Minitest::Test
       end
   end
 
-  class Cloner < Railtree::DatabaseCloner
+  class Cloner < Railtree::PostgreSQL::Cloner
     def refuse(clients)
-      adapter = Railtree::Adapters::PostgreSQL.new({})
+      client = Railtree::PostgreSQL::Client.new({})
       connection = Struct.new(:clients) do
         def quote(value) = value.to_s
         def select_values(_sql) = clients
       end.new(clients)
-      refuse_busy!(adapter, connection, "example_source", 42)
+      refuse_busy!(client, connection, "example_source", 42)
     end
   end
 
@@ -36,28 +36,28 @@ class DatabaseDisconnectTest < Minitest::Test
   READY = { "oid" => 42, "sessions" => 0 }.freeze
 
   def test_a_disconnecting_backend_can_finish
-    adapter = Adapter.new(BUSY, BUSY, READY)
-    adapter.verify_temporary!(nil, "example_copy", 42)
-    assert_equal [ 0.025, 0.025 ], adapter.delays
+    client = Client.new(BUSY, BUSY, READY)
+    client.verify_temporary!(nil, "example_copy", 42)
+    assert_equal [ 0.025, 0.025 ], client.delays
   end
 
   def test_wait_until_idle_reports_idle_busy_and_changed
-    idle = Adapter.new(READY)
+    idle = Client.new(READY)
     assert_equal :idle, idle.wait_until_idle(nil, "example_source", 42)
     assert_empty idle.delays
 
-    clearing = Adapter.new(BUSY, READY)
+    clearing = Client.new(BUSY, READY)
     assert_equal :idle, clearing.wait_until_idle(nil, "example_source", 42)
     assert_equal [ 0.025 ], clearing.delays
 
-    busy = Adapter.new(BUSY)
+    busy = Client.new(BUSY)
     assert_equal :busy, busy.wait_until_idle(nil, "example_source", 42)
     assert_equal 20, busy.delays.length
 
     [ nil, READY.merge("oid" => 43) ].each do |changed|
-      adapter = Adapter.new(BUSY, changed, READY)
-      assert_equal :changed, adapter.wait_until_idle(nil, "example_source", 42)
-      assert_equal 1, adapter.delays.length
+      client = Client.new(BUSY, changed, READY)
+      assert_equal :changed, client.wait_until_idle(nil, "example_source", 42)
+      assert_equal 1, client.delays.length
     end
   end
 
@@ -70,16 +70,16 @@ class DatabaseDisconnectTest < Minitest::Test
   end
 
   def test_a_persistent_session_blocks_publication
-    adapter = Adapter.new(BUSY)
-    assert_raises(Railtree::Error) { adapter.verify_temporary!(nil, "example_copy", 42) }
-    assert_equal 20, adapter.delays.length
+    client = Client.new(BUSY)
+    assert_raises(Railtree::Error) { client.verify_temporary!(nil, "example_copy", 42) }
+    assert_equal 20, client.delays.length
   end
 
   def test_a_missing_or_replaced_database_stops_the_wait
     [ nil, READY.merge("oid" => 43) ].each do |changed|
-      adapter = Adapter.new(BUSY, changed, READY)
-      assert_raises(Railtree::Error) { adapter.verify_temporary!(nil, "example_copy", 42) }
-      assert_equal 1, adapter.delays.length
+      client = Client.new(BUSY, changed, READY)
+      assert_raises(Railtree::Error) { client.verify_temporary!(nil, "example_copy", 42) }
+      assert_equal 1, client.delays.length
     end
   end
 end

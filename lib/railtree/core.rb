@@ -7,6 +7,7 @@ module Railtree
   ISOLATED_ENVIRONMENTS = %w[development test].freeze
 end
 
+require_relative "env"
 require_relative "git_worktree"
 require_relative "portless"
 require_relative "config"
@@ -18,12 +19,11 @@ module Railtree
   class << self
     def config
       @config ||= if Config.configured?(Rails.root)
-        override = ENV["RAILTREE_DATABASE_STRATEGY"] if ENV["RAILTREE_SETUP"] && ENV["RAILTREE_SETUP"] == identity
-        Config.load(Rails.root.to_s, strategy: override)
+        Config.load(Rails.root.to_s, strategy: Env.strategy_override(identity))
       else
         # Lets the app boot so the install generator can write the file.
         name = (Rails.application.class.module_parent_name || Rails.application.class.name).underscore
-        Config.new(Rails.root.to_s, "name" => name)
+        Config.new("name" => name)
       end
     end
 
@@ -47,7 +47,7 @@ module Railtree
     end
 
     def database(environment, role = nil)
-      config.database(environment, role, identity: (identity if ISOLATED_ENVIRONMENTS.include?(environment.to_s)))
+      config.database_name(environment, role, identity: (identity if ISOLATED_ENVIRONMENTS.include?(environment.to_s)))
     end
 
     # Appends the worktree identity to cookie names in linked development checkouts,
@@ -84,7 +84,7 @@ module Railtree
     # Safe to call before Rails boots when requiring railtree/core or railtree/server.
     def port(service = nil, root: nil)
       if root.nil? && defined?(Rails) && Rails.respond_to?(:root) && Rails.root
-        config.port(current || GitWorktree.new(Rails.root.to_s), service:)
+        config.port(resolved_worktree, service:)
       else
         dir = root || Dir.pwd
         Config.load(dir).port(GitWorktree.new(dir), service:)
@@ -92,11 +92,11 @@ module Railtree
     end
 
     def service_name
-      config.service_name(current || GitWorktree.new(Rails.root.to_s))
+      config.service_name(resolved_worktree)
     end
 
     def app_url
-      @app_url ||= URI.parse(config.url(current || GitWorktree.new(Rails.root.to_s)))
+      @app_url ||= URI.parse(config.url(resolved_worktree))
     end
 
     def url_options
@@ -105,7 +105,12 @@ module Railtree
 
     def reset!
       remove_instance_variable(:@current) if defined?(@current)
-      @config = @app_url = nil
+      @config = @app_url = @resolved_worktree = nil
     end
+
+    private
+      def resolved_worktree
+        @resolved_worktree ||= current || GitWorktree.new(Rails.root.to_s)
+      end
   end
 end

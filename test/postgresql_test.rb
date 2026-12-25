@@ -54,10 +54,10 @@ class PostgreSQLTest < Minitest::Test
     remove_linked
     git(@main, "worktree", "remove", second)
     script = <<~'APP'
-      require "railtree/databases"
+      require "railtree/postgresql/workflow"
       ids = [Resource.first.id]
       Rails.application.config.railtree.before_database_drop = ->(_connection, _target) { ids << Resource.first.id }
-      Railtree::Databases.run("prune")
+      Railtree::PostgreSQL::Workflow.run_cleanup("prune")
       puts JSON.generate(ids << Resource.first.id)
     APP
     output = run_ok(@main, "runner", script, script: "bin/rails")
@@ -88,7 +88,7 @@ class PostgreSQLTest < Minitest::Test
     refute File.exist?(@events)
     assert_includes names, primary
     assert_includes names, queue
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
 
     run_ok(@main, "prune", env: { "CALLBACK" => "yes" })
     assert_equal "keep-dry\n", File.read(@events)
@@ -108,7 +108,7 @@ class PostgreSQLTest < Minitest::Test
     assert_failure(/PostgreSQL server changed/, @linked, "setup")
     remove_linked
     assert_failure(/PostgreSQL server changed/, @main, "prune")
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     PG.connect(host: second, user: "rw_test", port: 5432, dbname: "postgres") do |admin|
       assert_equal File.realpath(File.join(second, "data")), File.realpath(admin.exec("SHOW data_directory").getvalue(0, 0))
       admin.exec("CREATE DATABASE #{primary}")
@@ -120,7 +120,7 @@ class PostgreSQLTest < Minitest::Test
       assert_includes admin.exec("SELECT datname FROM pg_database").column_values(0), primary
     end
     assert_includes names, primary
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     write_app(@main)
     run_ok(@main, "prune")
     refute_includes names, primary
@@ -147,7 +147,7 @@ class PostgreSQLTest < Minitest::Test
     run_ok(@main, "prune")
     refute_includes names, cable
     assert_includes names, unrelated
-    assert_empty @registry.run("prune")
+    assert_empty @registry.candidates("prune")
   end
 
   def test_empty_setup_initializes_only_new_databases_and_can_be_archived
@@ -316,7 +316,7 @@ class PostgreSQLTest < Minitest::Test
   end
 
   def test_discovered_checkout_requires_setup_before_cleanup
-    @registry.run("prune")
+    @registry.candidates("prune")
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
     create(database("development"))
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
@@ -343,9 +343,9 @@ class PostgreSQLTest < Minitest::Test
     File.write(yaml, File.read(yaml).sub(@socket, "remote.invalid"))
     assert_failure(/remote or ambiguous/, @linked, "archive", env:)
     remove_linked
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     run_ok(@main, "prune", env:)
-    assert_empty @registry.run("prune")
+    assert_empty @registry.candidates("prune")
     assert_equal "released once\n", File.read(@events)
   end
 
@@ -388,7 +388,7 @@ class PostgreSQLTest < Minitest::Test
     assert_equal "orphan\n", File.read(@events)
     assert_empty names & selected
     assert_empty keep - names
-    assert_empty @registry.run("prune")
+    assert_empty @registry.candidates("prune")
   end
 
   def test_rejected_custom_reset_preserves_the_previous_checkouts_databases
@@ -467,7 +467,7 @@ class PostgreSQLTest < Minitest::Test
     refute File.exist?(@store.setup_marker_path(@tree))
     remove_linked
     run_ok(@main, "prune")
-    assert_empty @registry.run("prune")
+    assert_empty @registry.candidates("prune")
   end
 
   def test_callback_failure_preserves_the_registration_and_blocks_replacement_before_setup
@@ -496,7 +496,7 @@ class PostgreSQLTest < Minitest::Test
     output = run_ok(@linked, "setup", env: { "CALLBACK" => "fail" })
     assert_includes output, "callback failed"
     assert_equal "other\nsetup\n", File.read(@events)
-    assert_equal [ other ], @registry.run("prune")
+    assert_equal [ other ], @registry.candidates("prune")
     run_ok(@linked, "prune", env: { "CALLBACK" => "yes" })
     refute_includes names, primary
     assert_includes names, database("development")
@@ -511,7 +511,7 @@ class PostgreSQLTest < Minitest::Test
     assert_includes output, "already absent"
     refute File.exist?(@events)
     assert_empty names & [ database("development_queue"), database("test_0") ]
-    assert_empty @registry.run("prune")
+    assert_empty @registry.candidates("prune")
   end
 
   def test_no_database_is_different_from_an_unavailable_server_or_an_unsafe_endpoint
@@ -521,13 +521,13 @@ class PostgreSQLTest < Minitest::Test
     original = File.read(yaml)
     File.write(yaml, original.sub(@socket, "#{@socket}/absent"))
     assert_failure(/failed/, @main, "prune")
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     File.write(yaml, original.sub(@socket, "remote.invalid"))
     assert_failure(/remote or ambiguous/, @main, "prune")
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     File.write(yaml, original)
     run_ok(@main, "prune")
-    assert_empty @registry.run("prune")
+    assert_empty @registry.candidates("prune")
   end
 
   def test_an_independent_clone_sharing_the_server_keeps_its_live_databases
@@ -536,7 +536,7 @@ class PostgreSQLTest < Minitest::Test
     git(@main, "clone", "--quiet", @main, clone)
     git(clone, "worktree", "add", "--detach", linked)
     other = Railtree::GitWorktree.new(linked)
-    Railtree::Registry.new(other, config).run("prepare")
+    Railtree::Registry.new(other, config).candidates("prepare")
     foreign = database("development", other)
     create(foreign)
     create(database("development"))
@@ -556,7 +556,7 @@ class PostgreSQLTest < Minitest::Test
     File.write(yaml, File.read(yaml).sub("#{@app}_production", primary))
     assert_failure(/outside development and test/, @main, "prune")
     assert_includes names, primary
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
   end
 
   def test_callback_restores_original_connection_and_changed_inventory_prevents_drops
@@ -566,14 +566,14 @@ class PostgreSQLTest < Minitest::Test
     register_linked
     remove_linked
     script = <<~'APP'
-      require "railtree/databases"
+      require "railtree/postgresql/workflow"
       initial = ActiveRecord::Base.connection_db_config
       Rails.application.config.railtree.before_database_drop = ->(connection, _target) {
         raise "wrong target" unless Resource.pluck(:token) == ["orphan"]
         connection.execute("CREATE DATABASE #{connection.current_database.sub(/_development$/, '_test')}")
       }
       begin
-        Railtree::Databases.run("prune")
+        Railtree::PostgreSQL::Workflow.run_cleanup("prune")
       rescue Railtree::Error => error
         puts error.message
       end
@@ -582,16 +582,16 @@ class PostgreSQLTest < Minitest::Test
     output = run_ok(@main, "runner", script, script: "bin/rails")
     assert_includes output, "inventory changed"
     assert_includes names, primary
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
   end
 
   def test_isolated_admin_connections_do_not_clobber_active_record_base
     create(database("development", nil), token: "main")
     script = <<~'APP'
-      require "railtree/adapters/postgresql"
+      require "railtree/postgresql/client"
       initial = ActiveRecord::Base.connection_db_config
-      adapter = Railtree::Adapters::PostgreSQL.new(initial.configuration_hash)
-      adapter.connect("postgres") do |conn|
+      client = Railtree::PostgreSQL::Client.new(initial.configuration_hash)
+      client.connect("postgres") do |conn|
         raise "expected postgres" unless conn.current_database == "postgres"
         raise "ActiveRecord::Base clobbered" unless ActiveRecord::Base.connection_db_config == initial
       end

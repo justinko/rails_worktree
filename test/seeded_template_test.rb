@@ -294,7 +294,7 @@ class SeededTemplateTest < Minitest::Test
     refute_includes names, @target
   end
 
-  def test_mismatched_slot_identity_legacy_string_or_invalid_counter_cannot_authorize_removal
+  def test_mismatched_slot_identity_or_invalid_counter_cannot_authorize_removal
     run_ok(@linked, "template", "refresh")
     parsed = JSON.parse(template_tag(@template))
     oid = template_oid
@@ -303,8 +303,8 @@ class SeededTemplateTest < Minitest::Test
       JSON.generate(parsed.merge("used" => 0)),
       JSON.generate(parsed.merge("oid" => 0)),
       JSON.generate(parsed.merge("server" => "0")),
-      JSON.generate(parsed.merge("railtree_template" => 1)),
-      "railtree-seeded-v1:#{parsed["server"]}:#{@template}:#{oid}:rows:1:#{parsed["digest"]}"
+      JSON.generate(parsed.merge("railtree_template" => 2)),
+      "not-json"
     ]
     invalids.each do |invalid|
       set_tag(@template, invalid)
@@ -578,7 +578,9 @@ class SeededTemplateTest < Minitest::Test
     run_ok(@linked, "setup")
     run_ok(@linked, "reset")
     assert table?(queue, "ar_internal_metadata")
-    refute File.exist?(@store.registry_path)
+    entry = JSON.parse(File.read(@store.registry_path)).dig("worktrees", @linked)
+    assert_equal false, entry["managed"]
+    refute entry.key?("server")
     @admin.exec("DROP DATABASE #{@admin.quote_ident(queue)}")
     create(queue, nil)
     run_ok(@linked, "setup")
@@ -622,7 +624,9 @@ class SeededTemplateTest < Minitest::Test
     assert_equal [ "edited" ], tokens(@target)
     run_ok(@linked, "reset", env:)
     assert_equal [ "detached" ], tokens(@target)
-    refute File.exist?(@store.registry_path)
+    entry = JSON.parse(File.read(@store.registry_path)).dig("worktrees", @linked)
+    assert_equal false, entry["managed"]
+    refute entry.key?("server")
   end
 
   def test_missing_configured_dependency_fails_closed
@@ -682,7 +686,7 @@ class SeededTemplateTest < Minitest::Test
     output, status = run_with_artifacts(@linked)
     assert status.success?, output
     refute_includes output, "Built seeded template"
-    assert_equal 2, JSON.parse(template_tag(@template)).fetch("railtree_template")
+    assert_equal 1, JSON.parse(template_tag(@template)).fetch("railtree_template")
     assert_equal oid, template_oid
     assert_equal [ "seeded" ], tokens(@target)
     assert_equal "seeded", File.read(File.join(@linked, "title"))
@@ -729,7 +733,7 @@ class SeededTemplateTest < Minitest::Test
       { "setup" => { "command" => [ "bin/custom" ] }, "database" => { "strategy" => "seeded" } }
     ].each do |settings|
       assert_raises(Railtree::Error) do
-        Railtree::Config.new(@main, { "name" => @app }.merge(settings))
+        Railtree::Config.new({ "name" => @app }.merge(settings))
       end
     end
   end

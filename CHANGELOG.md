@@ -22,15 +22,15 @@
   `database.seeded`). Unknown keys now raise `Railtree::Error`.
 - Replace mixed `bin/worktree` flags and colon commands with an `OptionParser`-backed
   subcommand CLI (`up`, `setup`, `server`, `reset`, `prune [--dry-run]`, `archive`,
-  `template status|refresh|remove`, `exec`, `info [--json]`, `hook [claude]`,
+  `template status|refresh|remove`, `exec`, `info [--json]`, `hook`,
   `version`, `help`). Unknown commands and flags fail loudly with a non-zero exit.
 - Replace `Railtree::Server.port` with `Railtree.port` and `Railtree::Setup.marker_path`
   with `Railtree::StateStore#setup_marker_path`. Remove the standalone `railtree:prepare`
   and `railtree:reset` tasks. Use `bin/worktree setup` and `bin/worktree reset`.
 - Move all on-disk state under `<common_dir>/railtree/<app>/` and
-  `<git_dir>/railtree/<app>/` using versioned JSON (`version: 2`). Remove the
-  `clone-v2:` UUID-prefix compatibility hack and legacy `railtree-seeded-v1:`
-  PostgreSQL comment parser in favor of structured JSON database comments.
+  `<git_dir>/railtree/<app>/` using a unified versioned `registry.json` (`version: 1`)
+  and `checkout.json`. Remove the `clone-v2:` UUID-prefix compatibility hack and legacy
+  `railtree-seeded-v1:` PostgreSQL comment parser in favor of structured JSON database comments.
 - Auto-discover managed development roles from `config/database.yml` during
   PostgreSQL setup and registration, removing the redundant `databases:` config list.
 - Separate `setup.seed` (per-checkout `db:seed`) from `database.seeded.seed_file`
@@ -49,10 +49,10 @@
   primary. Set `database.clone.copy_uploads: false` to skip the copy. If the source
   file is missing, an existing upload must match the blob's size and checksum.
   Conflicts stop setup before reset drops any databases.
-- Extract `Railtree::Adapters::PostgreSQL` using a dedicated isolated
-  `ActiveRecord::ConnectionAdapters::ConnectionHandler` for maintenance and
-  verification queries. Cleanup releases idle target connections before checking for
-  other clients and switches `ActiveRecord::Base` only for application callbacks.
+- Extract `Railtree::PostgreSQL::Client` (and cohesive `Railtree::PostgreSQL::*`
+  collaborators) using a dedicated isolated `ActiveRecord::ConnectionAdapters::ConnectionHandler`
+  for maintenance and verification queries. Cleanup releases idle target connections before
+  checking for other clients and switches `ActiveRecord::Base` only for application callbacks.
 - Consolidate development worktree setup into a single Rails boot (`railtree:setup` /
   `railtree:pre_setup`) and track newly created empty databases via PostgreSQL OID diffs.
 - Detect Git worktrees in pure Ruby by reading `.git` and `commondir` directly,

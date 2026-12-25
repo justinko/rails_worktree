@@ -363,14 +363,14 @@ class DatabaseUrlsTest < Minitest::Test
     env = { "QUEUE_DATABASE_URL" => @url }
     command = [ @linked, COMMAND, "--roles=queue", "runner" ]
     operations = <<~'APP'
-      require "railtree/database_cloner"
+      require "railtree/postgresql/cloner"
       require "railtree/seeded_template"
       [
-        -> { Railtree::DatabaseCloner.new.run },
-        -> { Railtree::SeededTemplate.new.run("refresh") },
-        -> { Railtree::Databases.reset! },
-        -> { Railtree::Databases.new(Railtree.identity).register_setup },
-        -> { Railtree::Registry.new(Railtree.current, Railtree.config).run("archive") },
+        -> { Railtree::PostgreSQL::Cloner.new.run },
+        -> { Railtree::SeededTemplate.new.refresh },
+        -> { Railtree::PostgreSQL::Workflow.reset! },
+        -> { Railtree::PostgreSQL::Cleaner.new(Railtree.identity).register_setup },
+        -> { Railtree::Registry.new(Railtree.current, Railtree.config).candidates("archive") },
         -> { Rails.application.load_tasks }
       ].each do |operation|
         operation.call

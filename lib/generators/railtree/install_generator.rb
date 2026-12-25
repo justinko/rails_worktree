@@ -1,6 +1,6 @@
 require "json"
 require "rails/generators"
-require "railtree/adapters/postgresql"
+require "railtree/postgresql/client"
 
 module Railtree
   module Generators
@@ -75,7 +75,7 @@ module Railtree
 
       private
         def validate_app_name!
-          Config.new(destination_root, "name" => app_name)
+          Config.new("name" => app_name)
         rescue Railtree::Error => error
           abort "Invalid --app-name. #{error.message}"
         end
@@ -102,13 +102,13 @@ module Railtree
           return false unless primary&.adapter == "postgresql"
 
           config = Config.load(destination_root)
-          return false unless config.database? && !config.copy? && !config.setup_command
-          return false if config.external_databases.include?("primary") || primary.database != config.database("development")
+          return false unless config.database.enabled? && !config.database.copy? && !config.setup.command
+          return false if config.database.external.include?("primary") || primary.database != config.database_name("development")
           return false if configs.configs_for(include_hidden: true).any? do |db|
             db.env_name != "development" && db.database == primary.database
           end
 
-          Adapters::PostgreSQL.local_endpoint(primary.configuration_hash)
+          PostgreSQL::Client.local_endpoint(primary.configuration_hash)
           true
         rescue Error, Psych::Exception
           false
@@ -125,7 +125,7 @@ module Railtree
         end
 
         def app_name
-          options[:app_name] || File.basename(destination_root).downcase.gsub(/[^a-z0-9]+/, "_")
+          options[:app_name] || File.basename(destination_root).downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_+|_+\z/, "")
         end
     end
   end

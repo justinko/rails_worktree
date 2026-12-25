@@ -60,12 +60,12 @@ module PostgreSQL
   end
 
   def config
-    Railtree::Config.new(@main, "name" => @app, "database" => { "prune" => true })
+    Railtree::Config.new("name" => @app, "database" => { "prune" => true })
   end
 
   # Tests that build databases directly also record their setup on this server.
   def register_linked(tree = @tree, roles: %w[queue cable])
-    @registry.run("prune")
+    @registry.candidates("prune")
     server = @admin.exec("SELECT system_identifier FROM pg_control_system()").getvalue(0, 0)
     Railtree::Registry.new(tree, config).record_setup(server, roles)
   end
@@ -207,7 +207,7 @@ module PostgreSQL
     RUBY
     File.write(File.join(path, "bin/worktree"), <<~RUBY)
       require "railtree/cli"
-      Railtree::CLI.new(Dir.pwd).run(ARGV)
+      Railtree::CLI.start(Dir.pwd, ARGV)
     RUBY
     File.write(File.join(path, "bin/setup"), <<~RUBY)
       #!#{RbConfig.ruby}

@@ -1,5 +1,6 @@
 require "fileutils"
 require "tmpdir"
+require_relative "storage_config"
 
 module Railtree
   # Runs under the setup lock. Read from the verified database connection, never
@@ -12,6 +13,9 @@ module Railtree
       @disks = {}
       @created = {}
       @copied = @bytes = @existing = @missing = 0
+      @shared = @mirrors = false
+      @elapsed = 0.0
+      @settings = @main = nil
     end
 
     def validate!(connection)
@@ -106,17 +110,6 @@ module Railtree
         raise Error, "Cannot copy local uploads: #{error.message}"
       end
 
-      def service_configurations
-        configured = Rails.application.config.active_storage.service_configurations
-        return configured if configured
-
-        file = Rails.root.join("config/storage/#{Rails.env}.yml")
-        file = Rails.root.join("config/storage.yml") unless file.exist?
-        raise Error, "Missing Active Storage configuration in #{file}" unless file.exist?
-
-        ActiveSupport::ConfigurationFile.parse(file) || {}
-      end
-
       def service_type(name)
         @settings.dig(name, "service").to_s.camelize
       end
@@ -124,7 +117,7 @@ module Railtree
       def local_disk(name)
         # Mirrors read from their primary. Fetching the mirror itself would
         # instantiate all its destinations, including remote services.
-        @settings ||= service_configurations.with_indifferent_access
+        @settings ||= StorageConfig.load.with_indifferent_access
         visited = []
         while service_type(name) == "Mirror"
           raise Error, "Circular Active Storage mirror #{name}" if visited.include?(name)

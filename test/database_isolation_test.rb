@@ -1,15 +1,15 @@
 require "test_helper"
 require "active_record"
-require "railtree/database_configuration"
+require "railtree/database_isolation"
 
-class DatabaseConfigurationTest < Minitest::Test
+class DatabaseIsolationTest < Minitest::Test
   include RepositoryFixture
 
   def setup
     super
     @tree = Railtree::GitWorktree.new(@linked)
     @identity = @tree.identity
-    @config = Railtree::Config.new(@linked, "name" => "shop")
+    @config = Railtree::Config.new("name" => "shop")
     @isolation = Railtree::DatabaseIsolation.new(@config, @tree)
     @env = ENV.to_h.select { |key, _| key.end_with?("DATABASE_URL") }
     @env.each_key { |key| ENV.delete(key) }
@@ -29,7 +29,7 @@ class DatabaseConfigurationTest < Minitest::Test
           "reader" => base.merge("replica" => true),
           "queue" => base.merge("database" => "jobs"),
           "analytics" => base.merge("database" => "analytics_development"),
-          "cache" => base.merge("database" => @config.database("development", "cache", identity: @identity))
+          "cache" => base.merge("database" => @config.database_name("development", "cache", identity: @identity))
         },
         "test" => {
           "primary" => base.merge("database" => "jobs"),
@@ -84,7 +84,7 @@ class DatabaseConfigurationTest < Minitest::Test
   def test_unmanaged_database_must_be_explicitly_shared
     raw = { "test" => { "catalog" => { "adapter" => "postgresql", "database" => "external", "database_tasks" => false } } }
     assert_raises(Railtree::Error) { @isolation.apply(raw) }
-    config = Railtree::Config.new(@linked, "name" => "shop", "database" => { "external" => [ "catalog" ] })
+    config = Railtree::Config.new("name" => "shop", "database" => { "external" => [ "catalog" ] })
     assert_equal raw, Railtree::DatabaseIsolation.new(config, @tree).apply(raw)
   end
 
