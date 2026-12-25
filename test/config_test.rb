@@ -41,6 +41,14 @@ class ConfigTest < Minitest::Test
     assert_raises(Railtree::Error) { config.call("copy_uploads" => "false") }
   end
 
+  def test_invalid_service_and_isolation_settings
+    [ { "isolation" => { "cache" => "true" } }, { "isolation" => { "cable" => true } },
+      { "server" => { "hostname" => "invalid" } }, { "server" => { "services" => %w[web-ui web_ui] } },
+      { "server" => { "services" => ["invalid name"] } } ].each do |settings|
+      assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings.merge("name" => "shop")) }
+    end
+  end
+
   def test_rejects_unknown_keys_at_every_level
     [
       { "name" => "shop", "prune" => true },

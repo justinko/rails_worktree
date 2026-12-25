@@ -1,11 +1,13 @@
 require "test_helper"
 require "open3"
 require_relative "support/postgresql"
+require_relative "support/concurrent_app"
 
 # Exercise real Rails templates, including bin/setup and the generator's
 # bin/worktree, using the current test bundle instead of downloading one per app.
 class GeneratedAppTest < Minitest::Test
   include RepositoryFixture
+  include ConcurrentApp
 
   def test_stock_sqlite
     generate(reject_clone: true)
@@ -161,7 +163,7 @@ class GeneratedAppTest < Minitest::Test
       end
       @install_output = run_ok(@main, "bin/rails", "generate", "railtree:install", *install)
       assert_equal original, File.read(File.join(@main, "bin/dev")) if original
-      git(@main, "add", "app", "bin", "config", "Rakefile", "Gemfile", ":!config/master.key")
+      git(@main, "add", "app", "bin", "config", "config.ru", "Rakefile", "Gemfile", ":!config/master.key")
       git(@main, "add", "db") if File.directory?(File.join(@main, "db"))
       git(@main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-qm", "Generated app")

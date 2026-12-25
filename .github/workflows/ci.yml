@@ -36,8 +36,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure database tools are available
+      - name: Ensure integration test tools are available
         run: |
+          if ! command -v redis-server > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends redis-server
+          fi
           pg_bin="/usr/lib/postgresql/${{ matrix.postgres }}/bin"
           if [[ ! -x "$pg_bin/initdb" || ! -f /usr/include/postgresql/libpq-fe.h ]] || ! command -v mysqld > /dev/null; then
             pgdg=/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh

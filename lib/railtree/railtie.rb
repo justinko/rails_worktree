@@ -8,6 +8,40 @@ module Railtree
     config.railtree.mailer_urls = true
     config.railtree.session_cookie = true
 
+    initializer "railtree.cache", before: :initialize_cache, group: :all do |app|
+      scope = Railtree.resource_namespace
+      next unless scope && Railtree.config.isolation["cache"]
+      store, *args = Array(app.config.cache_store)
+      next unless store == :redis_cache_store
+      options = args.last.is_a?(Hash) ? args.pop.dup : {}
+      previous = options[:namespace]
+      options[:namespace] = if previous.respond_to?(:call)
+        -> { [scope, previous.call].compact.join(":") }
+      else
+        [scope, previous].compact.join(":")
+      end
+      app.config.cache_store = [store, *args, options]
+    end
+
+    initializer "railtree.jobs", before: "active_job.set_configs" do |app|
+      next unless app.config.respond_to?(:active_job)
+      scope = Railtree.resource_namespace
+      next unless scope && Railtree.config.isolation["active_job"]
+      jobs = app.config.active_job
+      jobs.queue_name_prefix = [scope, jobs.queue_name_prefix.presence].compact.join(jobs.queue_name_delimiter || "_")
+    end
+
+    initializer "railtree.cable", after: "action_cable.set_configs" do |app|
+      next unless app.config.respond_to?(:action_cable)
+      scope = Railtree.resource_namespace
+      next unless scope && Railtree.config.isolation["action_cable"]
+      ActiveSupport.on_load(:action_cable) do
+        if cable && cable[:adapter].to_s == "redis"
+          self.cable = cable.merge(channel_prefix: [scope, cable[:channel_prefix]].compact.join(":"))
+        end
+      end
+    end
+
     def self.verify_checkout!
       return unless defined?(ActiveRecord::Railtie)
       return unless Railtree.current

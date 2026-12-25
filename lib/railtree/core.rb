@@ -67,6 +67,18 @@ module Railtree
       key.is_a?(Symbol) ? value.to_sym : value
     end
 
+    # Per-app and per-environment scope, including main so that a cache clear
+    # there cannot flush keys belonging to linked checkouts.
+    def resource_namespace
+      return unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && Config.configured?(Rails.root)
+      [config.name, identity || "main", Rails.env].join("_")
+    end
+
+    # Use the same prefix and delimiter as the producer, including app settings.
+    def queue_name(name)
+      ActiveJob::Base.queue_name_from_part(name)
+    end
+
     # Deterministic port for this checkout (or a named secondary service such as :vite).
     # Safe to call before Rails boots when requiring railtree/core or railtree/server.
     def port(service = nil, root: nil)

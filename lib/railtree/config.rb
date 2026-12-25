@@ -13,7 +13,8 @@ module Railtree
     STRATEGIES = %w[fresh clone seeded].freeze
     CLONE_ON_BUSY = %w[fail dump].freeze
 
-    TOP_LEVEL_KEYS = %w[name server setup database].freeze
+    TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
+    ISOLATION_KEYS = %w[cache active_job action_cable].freeze
     SERVER_KEYS = %w[portless port_range command hostname services].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes].freeze
     DATABASE_KEYS = %w[strategy prune external clone seeded].freeze
@@ -24,6 +25,7 @@ module Railtree
     DEFAULT_CACHE_SIZE = 3
     MAX_CACHE_SIZE = 10
 
+    attr_reader :isolation
     attr_reader :root, :name, :port_range, :server_command, :hostname, :services
     attr_reader :setup_command, :link_files, :notes
     attr_reader :database_strategy, :external_databases
@@ -61,6 +63,10 @@ module Railtree
       unless @name.match?(/\A[a-z][a-z0-9_]*\z/)
         raise Error, "#{FILE} name must contain only lowercase letters, digits, and underscores"
       end
+
+      @isolation = settings.fetch("isolation", {})
+      check_keys!(isolation, ISOLATION_KEYS, "isolation")
+      isolation.each { |key, value| validate_boolean!(value, "isolation.#{key}") }
 
       configure_server(settings["server"])
       configure_setup(settings["setup"])

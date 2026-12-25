@@ -8,6 +8,11 @@ server:
   portless: true
 <% end -%>
 
+isolation:
+  cache: true
+  action_cable: true
+  active_job: false # Enable after configuring worker subscriptions.
+
 setup:
   link_files: [config/master.key]
   # command: [bin/prepare-worktree]
