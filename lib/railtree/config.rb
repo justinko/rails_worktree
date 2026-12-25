@@ -16,7 +16,7 @@ module Railtree
     TOP_LEVEL_KEYS = %w[name server setup database].freeze
     SERVER_KEYS = %w[portless port_range command].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes].freeze
-    DATABASE_KEYS = %w[strategy prune external clone seeded].freeze
+    DATABASE_KEYS = %w[strategy prune external url_overrides clone seeded].freeze
     CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
 
@@ -26,7 +26,7 @@ module Railtree
 
     attr_reader :root, :name, :port_range, :server_command
     attr_reader :setup_command, :link_files, :notes
-    attr_reader :database_strategy, :external_databases
+    attr_reader :database_strategy, :external_databases, :url_overrides
     attr_reader :clone_roles, :clone_on_busy
     attr_reader :seed_dependencies, :template_max_age, :template_cache_size
 
@@ -175,6 +175,7 @@ module Railtree
           @database = false
           @prune = false
           @external_databases = []
+          @url_overrides = []
           @database_strategy = "fresh"
           @clone_roles = []
           @clone_on_busy = "fail"
@@ -190,10 +191,8 @@ module Railtree
         check_keys!(db, DATABASE_KEYS, "database")
 
         @prune = validate_boolean!(db.fetch("prune", false), "database.prune")
-        @external_databases = db.fetch("external", [])
-        unless @external_databases.is_a?(Array) && @external_databases.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
-          raise Error, "Use a list of role names for database.external, e.g. [legacy]."
-        end
+        @external_databases = database_roles(db, "external")
+        @url_overrides = database_roles(db, "url_overrides").uniq
 
         @database_strategy = db.fetch("strategy", "fresh")
         raise Error, "Choose database.strategy: fresh, clone or seeded" unless STRATEGIES.include?(database_strategy)
@@ -205,6 +204,14 @@ module Railtree
           raise Error, "Cannot combine database copying with setup.command" if setup_command
           raise Error, "Cannot clone external databases" if (clone_roles & external_databases).any?
         end
+      end
+
+      def database_roles(db, key)
+        roles = db.fetch(key, [])
+        unless roles.is_a?(Array) && roles.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
+          raise Error, "Use a list of role names for database.#{key}, e.g. [legacy]."
+        end
+        roles
       end
 
       def configure_clone(raw)
