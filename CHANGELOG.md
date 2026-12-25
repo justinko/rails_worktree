@@ -65,7 +65,8 @@
 - Check both IPv4 (`127.0.0.1`) and IPv6 (`::1`) loopback availability before
   starting the local server, and decouple the hardcoded Portless patch version.
 - Use `bin/worktree exec` to point a single Rails console, dbconsole, or runner
-  at another database. Thanks to [Janko Marohnić](https://github.com/janko)
+  at another database. Set `database.url_overrides: [primary]` to allow the same
+  override with native Rails commands for that role. Thanks to [Janko Marohnić](https://github.com/janko)
   for proposing the use case in [PR #9](https://github.com/justinko/railtree/pull/9).
 - Stop setup and list connected sessions by default when a `database.strategy: clone`
   source is in use (`database.clone.on_busy: fail`), instead of silently falling back to

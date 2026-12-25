@@ -1,6 +1,6 @@
 module Railtree
-  # Only the launcher can authorize a different target. Keep the URLs in this
-  # process, out of the environment inherited by other Rails commands.
+  # Keep authorized URLs in this process, out of the environment inherited
+  # by other Rails commands.
   class DatabaseUrls
     COMMANDS = %w[console runner dbconsole].freeze
     USAGE = "Usage: bin/worktree exec [--roles=primary,queue] console|runner|dbconsole [arguments]"
@@ -12,7 +12,7 @@ module Railtree
         unless roles.match?(/\A[a-z0-9_]+(?:,[a-z0-9_]+)*\z/) && COMMANDS.include?(arguments.first)
           raise Error, USAGE
         end
-        raise Error, "Cannot override database URLs during setup" if ENV.key?("RAILTREE_SETUP")
+        raise Error, "Cannot override database URLs during setup" if managing?
 
         @current = new(roles.split(",").uniq)
         # Install the guard even if the application skips Bundler.require.
@@ -20,6 +20,23 @@ module Railtree
         require_relative "railtie"
         ARGV.replace(arguments)
         load File.expand_path("bin/rails")
+      end
+
+      def activate_native!(roles)
+        return if current || roles.empty? || managing? || !native_command?
+
+        selected = roles.select do |role|
+          url = url_for(role)
+          url && resolve(url).database
+        end
+        return if selected.empty?
+
+        @current = new(selected)
+        $stderr.puts "Railtree: database URL overrides active for #{selected.join(", ")}"
+      end
+
+      def url_for(role)
+        ENV["#{role.upcase}_DATABASE_URL"] || (ENV["DATABASE_URL"] if role == "primary")
       end
 
       def require_isolation!
@@ -45,19 +62,37 @@ module Railtree
       rescue URI::Error, ArgumentError, RuntimeError
         raise Error, "Invalid database URL. Check the connection settings.", cause: nil
       end
+
+      private
+        def managing?
+          ENV.key?("RAILTREE_SETUP") || ENV.key?("RAILTREE_MANAGEMENT")
+        end
+
+        # Rails consumes the command name before loading the application.
+        # Require an executing Rails command, not just a loaded command class
+        # or a matching argument to some other command.
+        def native_command?
+          root = Gem.loaded_specs["railties"]&.full_gem_path
+          return false unless root
+
+          root = File.realpath(root)
+          paths = COMMANDS.map { |name| "#{root}/lib/rails/commands/#{name}/#{name}_command.rb" }
+          caller_locations.any? { |frame| frame.base_label == "perform" && paths.include?(frame.absolute_path) }
+        rescue SystemCallError
+          false
+        end
     end
 
     def initialize(roles)
       @urls = roles.to_h do |role|
-        key = "#{role.upcase}_DATABASE_URL"
-        url = ENV.delete(key)
-        if role == "primary"
-          fallback = ENV.delete("DATABASE_URL")
-          url ||= fallback
-        end
+        url = self.class.url_for(role)
         raise Error, "Supply a database URL for #{role}" if url.to_s.strip.empty?
         [ role, url ]
       end
+      keys = roles.map { |role| "#{role.upcase}_DATABASE_URL" }
+      keys << "DATABASE_URL" if roles.include?("primary")
+      clear_bundler_urls!(keys)
+      keys.each { |key| ENV.delete(key) }
     end
 
     def apply!(expected, env)
@@ -80,6 +115,21 @@ module Railtree
         target["database_tasks"] = false
       end
     end
+
+    private
+      # Bundler restores a copy of its startup environment for original and
+      # unbundled subprocesses. Deleting from ENV alone leaves those URLs live.
+      def clear_bundler_urls!(keys)
+        return unless defined?(Bundler) && Bundler.respond_to?(:original_env)
+
+        snapshot = Bundler::ORIGINAL_ENV if defined?(Bundler::ORIGINAL_ENV)
+        if snapshot.is_a?(Hash) && !snapshot.frozen?
+          keys.each { |key| snapshot.delete(key) }
+        end
+        if (Bundler.original_env.keys & keys).any?
+          raise Error, "Cannot clear database URLs from Bundler's original environment"
+        end
+      end
   end
   private_constant :DatabaseUrls
 end

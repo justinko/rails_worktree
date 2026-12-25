@@ -105,6 +105,8 @@ module Railtree
 
       next unless Config.configured?(application.config.root) && Railtree.current && Railtree.config.database?
 
+      DatabaseUrls.activate_native!(Railtree.config.url_overrides)
+
       # Base first resolves an empty configuration, before Rails supplies
       # the application's roles. Only the primary URL applies at that point.
       require_relative "database_configuration"

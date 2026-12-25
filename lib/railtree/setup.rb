@@ -235,7 +235,7 @@ module Railtree
 
         runner = 'require "railtree/databases"; begin; Railtree::Databases.run(ARGV.fetch(0), dry_run: ARGV[1] == "true"); rescue Railtree::Error => error; abort error.message; end'
         out = dry_run ? :out : :err
-        variables = { "RAILS_ENV" => "development" }
+        variables = { "RAILS_ENV" => "development", "RAILTREE_MANAGEMENT" => "1" }
         variables["RAILTREE_RECLAIM"] = worktree.identity if action == "prepare" && targets.include?(worktree.root)
         variables["RAILTREE_INSPECT"] = "1" if dry_run
         success = system(variables, "bin/rails", "runner", runner, action, dry_run.to_s, out:)
@@ -297,7 +297,7 @@ module Railtree
               cleanup("prepare")
             end
             command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
-            command("bin/rails", "db:seed", out:) if config.seed? && !reset
+            command({}, "bin/rails", "db:seed", out:) if config.seed? && !reset
             task = reset ? "db:reset" : "db:prepare"
             command(test_environment, "bin/rails", task, out:) if linked_development?
           elsif linked_development?
@@ -312,12 +312,12 @@ module Railtree
             warn "Skipping bin/setup without --skip-server support. Set setup.command to customize setup." if File.exist?("bin/setup")
             task = reset ? "db:reset" : "db:prepare"
             command(setup_environment, "bin/rails", task, out:)
-            command("bin/rails", "db:seed", out:) if config.seed? && !reset
+            command({}, "bin/rails", "db:seed", out:) if config.seed? && !reset
           end
         end
 
         if linked_development?
-          command("bin/rails", "runner", "Railtree::Target.provision!", out:) if config.provision?
+          command({}, "bin/rails", "runner", "Railtree::Target.provision!", out:) if config.provision?
           store.touch(marker_path)
         end
       end
@@ -336,8 +336,8 @@ module Railtree
         end
       end
 
-      def command(*arguments, out:)
-        system(*arguments, out:) || raise(Error, "#{arguments.grep(String).join(" ")} failed")
+      def command(environment, *arguments, out:)
+        system(environment.merge("RAILTREE_MANAGEMENT" => "1"), *arguments, out:) || raise(Error, "#{arguments.join(" ")} failed")
       end
 
       def report(io)

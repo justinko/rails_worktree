@@ -67,8 +67,9 @@ module Railtree
 
       def inspect_rails(env)
         command = 'require "railtree/doctor"; puts "RAILTREE_CHECKS=" + JSON.generate(Railtree::Doctor.runtime)'
-        output, _, status = Open3.capture3({ "RAILS_ENV" => env, "RAILTREE_INSPECT" => "1", "RAILTREE_RECLAIM" => nil },
-          "bin/rails", "runner", command, chdir: @root)
+        # This internal runner must never opt into a developer's scratch database.
+        variables = { "RAILS_ENV" => env, "RAILTREE_INSPECT" => "1", "RAILTREE_RECLAIM" => nil, "RAILTREE_MANAGEMENT" => "1" }
+        output, _, status = Open3.capture3(variables, "bin/rails", "runner", command, chdir: @root)
         line = output.lines.reverse.find { |s| s.start_with?("RAILTREE_CHECKS=") }
         return error("rails", "Cannot inspect Rails. Check application boot in this environment") unless status.success? && line
 

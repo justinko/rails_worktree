@@ -96,7 +96,7 @@ No edits to a standard Rails database configuration are required.
 | No Active Record | The generator sets `database: false` and Railtree skips its database tasks. |
 
 Specify an adapter and database in each development and test configuration. Connection URLs
-can supply credentials and hosts. A URL that changes the target name or adapter stops boot.
+can supply credentials and hosts. By default, a URL that changes the target name or adapter stops boot.
 URL-only configurations need explicit database settings. If you handle isolation yourself,
 set `database: false`. This skips implicit `bin/setup` and database tasks and rejects
 `bin/worktree reset`. Use `setup.command` for any preparation your app still needs.
@@ -139,7 +139,32 @@ QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
   bin/worktree exec --roles=primary,queue runner 'puts Order.count'
 ```
 
-`console`, `runner`, and `dbconsole` support overrides, in development or test
+#### Use native Rails commands
+
+To use `bin/rails` directly, list the roles that may accept database URLs in
+`config/railtree.yml`. The default is an empty list. No binstub changes are needed.
+
+```yaml
+database:
+  url_overrides: [primary, queue]
+```
+
+```sh
+DATABASE_URL=postgresql://localhost/scratch bin/rails console
+PRIMARY_DATABASE_URL=postgresql://reader@replica.example.test/reporting \
+  bin/rails runner 'puts Order.count'
+QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs bin/rails dbconsole --database=queue
+```
+
+Railtree checks each listed role for a URL containing a database name. It warns
+on stderr with the selected roles. **Exported URLs apply to every matching
+invocation**, so prefer inline assignments. `PRIMARY_DATABASE_URL` takes precedence
+over `DATABASE_URL`. To select roles explicitly, use `bin/worktree exec` as above.
+Its selection is independent of `database.url_overrides`.
+
+#### How overrides work
+
+`console`, `runner`, and `dbconsole` support overrides in development or test
 (`runner -e test`). Each selected role must already have an adapter and database
 in the active environment in `config/database.yml`. Use the same PostgreSQL,
 mysql2, or Trilogy adapter and omit an explicit `url:` on that role. PostgreSQL
@@ -148,14 +173,17 @@ the override URL replaces the socket inherited from `database.yml`. Replica
 and external database protections still apply. Other roles keep their usual
 targets, including any separate reader for the original writer.
 
-Railtree removes the selected URL variables from the command's environment
-before loading Rails. A fresh command uses normal isolation again. Keep URLs
-inline since an exported URL can still conflict on the next boot. If you only
-need a host or credentials, omit the database name and use ordinary Rails
-commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
+Railtree removes the selected URL variables from the command's environment and
+Bundler's saved environment so child processes don't inherit them, even inside
+`Bundler.with_unbundled_env`. If Bundler would restore a selected URL, Railtree
+stops the command. The parent shell keeps its exported variables.
+
+If you only need a host or credentials, omit the database name and use ordinary
+Rails commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
 
 Railtree excludes selected roles from database tasks and blocks Rails task
-loading and worktree database management during the command. Run migrations,
+loading and worktree database management during the command. Servers, tests,
+and Rake tasks keep normal worktree isolation. Run migrations,
 seeds, tests, setup, resets, copying, template maintenance, and cleanup separately.
 For linked setup and for archive or prune, remove database names and task or
 replica settings from environment URLs before starting.
@@ -550,6 +578,7 @@ database: # or `database: false` to disable isolation
   strategy: fresh # fresh | clone | seeded
   prune: false
   external: []
+  url_overrides: [] # Roles allowed to use database URLs in Rails console, runner, and dbconsole
   # clone:
   #   roles: [primary]
   #   on_busy: fail # fail | dump
