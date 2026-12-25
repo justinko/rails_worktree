@@ -59,12 +59,12 @@ module Railtree
       name.is_a?(Symbol) ? value.to_sym : value
     end
 
-    # Appends the worktree identity in linked development and test checkouts for
-    # external resources such as Redis keys, caches, and job queues.
+    # Scope custom keys like the built-in integrations, including on main.
     def namespace(key, separator: "_")
-      return key unless current
+      scope = resource_namespace
+      return key unless scope
 
-      value = "#{key}#{separator}#{identity}"
+      value = "#{scope}#{separator}#{key}"
       key.is_a?(Symbol) ? value.to_sym : value
     end
 
