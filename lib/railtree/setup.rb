@@ -126,7 +126,12 @@ module Railtree
         Dir.chdir(root) do
           @config = Config.load(root, strategy:)
           @worktree = GitWorktree.new(root)
-          raise Error, "Reset requires a linked development checkout" if reset && !linked_development?
+          # Claiming a replacement can reclaim databases before prepare runs.
+          if reset
+            raise Error, "Reset requires a linked development checkout" unless linked_development?
+            raise Error, "Cannot run reset with database: false. Railtree cannot verify the target databases." unless config.database?
+            raise Error, "Configure reset in your custom setup.command" if config.setup_command
+          end
           if strategy
             raise Error, "Database strategies require a linked development checkout" unless linked_development?
             raise Error, "Database strategies require managed setup" if config.setup_command || !config.database?
@@ -259,8 +264,6 @@ module Railtree
       end
 
       def prepare(reset:)
-        raise Error, "Cannot run reset with database: false. Railtree cannot verify the target databases." if reset && !config.database?
-        raise Error, "Configure reset in your custom setup.command" if reset && config.setup_command
         @app_url = config.url(worktree) if development?
 
         copy_setup = linked_development? && (config.copy? || (reset && copied_primary?))

@@ -391,6 +391,27 @@ class PostgreSQLTest < Minitest::Test
     assert_empty @registry.run("prune")
   end
 
+  def test_rejected_custom_reset_preserves_the_previous_checkouts_databases
+    register_linked
+    targets = %w[development development_queue development_cable test].map do |suffix|
+      name = database(suffix)
+      create(name, suffix == "test" ? "test" : "development", token: "original")
+      name
+    end
+    remove_linked
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    write_app(@linked)
+    write_config(@linked, "name" => @app, "database" => { "prune" => true },
+      "setup" => { "command" => [ "bin/rails", "db:prepare" ] })
+
+    assert_failure(/Configure reset in your custom setup.command/, @linked, "reset", env: { "CALLBACK" => "yes" })
+    refute File.exist?(@events)
+    assert_empty targets - names
+    targets.each do |name|
+      connection(name) { |db| assert_equal "original", db.exec("SELECT token FROM resources").getvalue(0, 0) }
+    end
+  end
+
   def test_reused_path_blocks_direct_migrations_and_prepares_uuid_schema
     migration("20240101000001", "bigint")
     run_ok(@linked, "setup")
