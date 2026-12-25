@@ -19,7 +19,11 @@ class ServicesTest < Minitest::Test
       FileUtils.mkdir_p(File.join(dir, "config/initializers"))
       FileUtils.mkdir_p(File.join(dir, "app/jobs"))
       File.write(File.join(dir, "config/initializers/queues.rb"), <<~RUBY)
-        #{"ActiveJob::Base" if dir == @linked}
+        if defined?(EarlyJobs)
+          class InitializerJob < ActiveJob::Base
+            queue_as :mail
+          end
+        end
         Rails.application.config.active_job.queue_name_prefix = "reports"
         Rails.application.config.active_job.queue_name_delimiter = "-"
       RUBY
@@ -28,11 +32,31 @@ class ServicesTest < Minitest::Test
           queue_as :mail
         end
       RUBY
-      scope, _, queue, subscription, _, eager_queue = inspect_app(dir, "shop", "development", eager_load: true)
+      result = inspect_app(dir, "shop", "development", eager_load: true, early_jobs: dir == @linked)
+      scope, _, queue, subscription, _, eager_queue, early, dynamic, initializer = result
       assert_equal "#{scope}-reports-mail", queue
       assert_equal queue, subscription
       assert_equal queue, eager_queue
+      if dir == @linked
+        assert_equal queue, early
+        assert_equal queue, initializer
+        assert_equal queue, dynamic
+      end
     end
+  end
+
+  def test_jobs_defined_by_an_earlier_railtie_use_the_worker_queue
+    scope, _, _, subscription, _, early, dynamic = inspect_app(@main, "shop", "development", early_jobs: true)
+    assert_equal "#{scope}.jobs.mail", subscription
+    assert_equal subscription, early
+    assert_equal subscription, dynamic
+  end
+
+  def test_implicit_redis_adapter_is_scoped_and_recognized_by_doctor
+    scope, _, _, _, prefix, check = inspect_app(@linked, "shop", "test", implicit_redis: true)
+    assert_equal "#{scope}:events", prefix
+    assert_equal "pass", check.fetch("status")
+    assert_equal "Scoped Redis channels", check.fetch("message")
   end
 
   def test_explicit_opt_out_only_affects_the_selected_service
@@ -52,16 +76,29 @@ class ServicesTest < Minitest::Test
   end
 
   private
-    def inspect_app(dir, name, env, isolation = nil, eager_load: false)
+    def inspect_app(dir, name, env, isolation = nil, eager_load: false, early_jobs: false, implicit_redis: false)
       FileUtils.mkdir_p(File.join(dir, "config"))
       settings = { "name" => name }
       settings["isolation"] = isolation if isolation
       File.write(File.join(dir, Railtree::Config::FILE), settings.to_yaml)
-      File.write(File.join(dir, "config/cable.yml"), "#{env}:\n  adapter: redis\n  channel_prefix: events\n")
+      adapter = implicit_redis ? "url: redis://localhost:6379" : "adapter: redis"
+      File.write(File.join(dir, "config/cable.yml"), "#{env}:\n  #{adapter}\n  channel_prefix: events\n")
       script = <<~'APP'
         require "rails"
         require "active_job/railtie"
         require "action_cable/engine"
+        if ENV["EARLY_JOBS"] == "1"
+          class EarlyJobs < Rails::Railtie
+            initializer "early.jobs", before: "railtree.jobs" do
+              class EarlyJob < ActiveJob::Base
+                queue_as :mail
+              end
+              class DynamicJob < ActiveJob::Base
+                queue_as { arguments.first }
+              end
+            end
+          end
+        end
         require "railtree"
         class Shop < Rails::Application
           config.root = Dir.pwd
@@ -81,9 +118,18 @@ class ServicesTest < Minitest::Test
         result = [Railtree.resource_namespace, Rails.cache.options.fetch(:namespace).call,
           ExampleJob.new.queue_name, Railtree.queue_name(:mail), ActionCable.server.config.cable[:channel_prefix]]
         result << EagerJob.new.queue_name if ENV["EAGER_LOAD"] == "1"
+        if defined?(EarlyJobs)
+          result.push(EarlyJobs::EarlyJob.new.queue_name, EarlyJobs::DynamicJob.new(:mail).queue_name)
+          result << InitializerJob.new.queue_name if defined?(InitializerJob)
+        end
+        unless ActionCable.server.config.cable.key?(:adapter)
+          require "railtree/doctor"
+          result << Railtree::Doctor.runtime.find { |item| item["check"] == "cable" }
+        end
         puts JSON.generate(result)
       APP
-      output, status = Open3.capture2e({ "RAILS_ENV" => env, "SECRET_KEY_BASE" => "example", "EAGER_LOAD" => (eager_load ? "1" : "0") },
+      output, status = Open3.capture2e({ "RAILS_ENV" => env, "SECRET_KEY_BASE" => "example",
+        "EAGER_LOAD" => (eager_load ? "1" : "0"), "EARLY_JOBS" => (early_jobs ? "1" : "0") },
         RbConfig.ruby, "-I", LIB, "-rbundler/setup", "-e", script, chdir: dir)
       assert status.success?, output
       JSON.parse(output.lines.last)

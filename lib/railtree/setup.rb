@@ -41,8 +41,8 @@ module Railtree
           workspace.with_checkout_lock do
             return if agent_hook && !needs_agent_setup?
             workspace.link_files if workspace.development?
-            claim_or_reclaim!(out: child_out)
-            app_url = prepare(reset:, out: child_out)
+            reclaim = claim_or_reclaim!(reset:, out: child_out)
+            app_url = prepare(reset:, reclaim:, out: child_out)
           end
 
           report(app_url)
@@ -68,21 +68,29 @@ module Railtree
         end
       end
 
-      def claim_or_reclaim!(out:)
+      def claim_or_reclaim!(reset:, out:)
         workspace.registry.claim!
+        nil
       rescue Registry::Replacement
         unless workspace.linked_development? && workspace.config.database.prune? && workspace.registry.registered_server?
           raise
         end
+        # Only the reset task can validate and stage the exact copy before it
+        # runs verified replacement cleanup. Never pass this grant to bin/setup.
+        if reset && workspace.config.database.copy?
+          raise unless workspace.store.missing?(workspace.marker_path)
+          return workspace.worktree.identity
+        end
         workspace.run_cleanup("prepare", out:)
         workspace.registry.claim!
+        nil
       end
 
       def needs_agent_setup?
         workspace.linked_development? && !File.exist?(workspace.marker_path)
       end
 
-      def prepare(reset:, out:)
+      def prepare(reset:, reclaim:, out:)
         config = workspace.config
         db = config.database
         app_url = config.url(workspace.worktree, environment: workspace.environment) if workspace.development?
@@ -100,7 +108,7 @@ module Railtree
         if config.setup.command
           prepare_custom(setup_environment, out:)
         elsif db.enabled?
-          prepare_managed(reset:, copy_setup:, setup_environment:, test_environment:, out:)
+          prepare_managed(reset:, reclaim:, copy_setup:, setup_environment:, test_environment:, out:)
         end
 
         if workspace.linked_development?
@@ -122,12 +130,14 @@ module Railtree
         workspace.registry.verify_setup!(setup_id) if setup_id
       end
 
-      def prepare_managed(reset:, copy_setup:, setup_environment:, test_environment:, out:)
+      def prepare_managed(reset:, reclaim:, copy_setup:, setup_environment:, test_environment:, out:)
         config = workspace.config
+        copy_env = workspace.copy_environment(reset:) if workspace.linked_development?
+        copy_env[Env::RECLAIM] = reclaim if reclaim
         has_bin_setup = File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
         if has_bin_setup
           if copy_setup
-            workspace.run_command(workspace.copy_environment(reset:), "bin/rails", "railtree:pre_setup", out:)
+            workspace.run_command(copy_env, "bin/rails", "railtree:pre_setup", out:)
             reset = false
           elsif config.database.prune? && workspace.linked_development?
             workspace.run_cleanup("prepare", out:)
@@ -140,7 +150,7 @@ module Railtree
           warn_unsupported_bin_setup
           # Single-boot development setup: combines cleanup, copy/reset, db:prepare,
           # metadata initialization, and optional db:seed in one Rails process.
-          dev_env = setup_environment.merge(workspace.copy_environment(reset:))
+          dev_env = setup_environment.merge(copy_env)
           workspace.run_command(dev_env, "bin/rails", "railtree:setup", out:)
           test_task = (reset && !copy_setup) ? "db:reset" : "db:prepare"
           workspace.run_command(test_environment, "bin/rails", test_task, out:)

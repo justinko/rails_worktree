@@ -36,6 +36,24 @@ class SeededTemplateTest < Minitest::Test
     assert_equal [ "seeded" ], tokens(@target)
   end
 
+  def test_reused_path_validates_seeded_reset_before_cleanup_without_bin_setup
+    register_linked
+    create(@target, token: "previous")
+    remove_linked
+    git(@main, "worktree", "add", "--detach", @linked)
+    write_app(@linked)
+    File.unlink(File.join(@linked, "bin/setup"))
+    configure(@linked, seeded: { "dependencies" => [ "missing.yml" ] })
+    output, status = run_app(@linked, "reset")
+    refute status.success?, output
+    assert_includes output, "missing.yml"
+    assert_equal [ "previous" ], tokens(@target)
+
+    configure(@linked)
+    run_ok(@linked, "reset")
+    assert_equal [ "seeded" ], tokens(@target)
+  end
+
   def test_ordinary_setup_ignores_inherited_reset_with_and_without_bin_setup
     run_ok(@linked, "setup")
     connection(@target) { |db| db.exec("UPDATE resources SET token = 'edited'") }

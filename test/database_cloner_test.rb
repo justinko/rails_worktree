@@ -92,6 +92,39 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes File.read(@events), "detached"
   end
 
+  def test_reused_path_defers_cleanup_until_the_clone_reset_is_ready
+    register_linked
+    create(@target, token: "previous")
+    create(@source, token: "main")
+    original = File.read(@store.registry_path)
+    remove_linked
+    git(@main, "worktree", "add", "--detach", @linked)
+    write_app(@linked)
+    env = { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" }
+
+    connection(@source) do
+      output, status = run_app(@linked, "reset", "--strategy=clone", env:)
+      refute status.success?, output
+      assert_includes output, "is in use"
+    end
+    refute File.exist?(@events)
+    assert_equal "previous", token(@target)
+    assert_equal original, File.read(@store.registry_path)
+
+    output, status = run_app(@linked, "setup", "--reset", "--strategy=clone", env: env.merge("PREPARE_CLONE" => "fail"))
+    refute status.success?, output
+    assert_includes output, "preparation failed"
+    refute File.exist?(@events)
+    assert_equal "previous", token(@target)
+    assert_equal original, File.read(@store.registry_path)
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    run_ok(@linked, "reset", "--strategy=clone", env:)
+    assert_equal "previous\nsetup\n", File.read(@events)
+    assert_equal "detached", token(@target)
+    assert_equal "main", token(@source)
+  end
+
   def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
     enable_cloning(%w[primary queue], prune: false)
     queue = database("development_queue", nil)

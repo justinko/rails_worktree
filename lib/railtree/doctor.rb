@@ -184,7 +184,7 @@ module Railtree
 
       def check_cable
         settings = ActionCable.server.config.cable || {}
-        case settings[:adapter].to_s
+        case Railtree::Railtie.cable_adapter(settings)
         when "async", "test", "inline"
           pass("cable", "Process-local channels")
         when "redis"

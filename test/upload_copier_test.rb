@@ -71,6 +71,26 @@ class UploadCopierTest < Minitest::Test
     assert_equal saved.ino, File.stat(path(@linked, "bbbb")).ino
   end
 
+  def test_reused_path_keeps_previous_database_when_upload_validation_fails
+    register_linked
+    create(@target, token: "previous")
+    add_upload("aaaa", "main file")
+    remove_linked
+    git(@main, "worktree", "add", "--detach", @linked)
+    write_app(@linked)
+    configure(@linked)
+    write_config(@linked, "name" => @app, "database" => { "strategy" => "clone", "prune" => true })
+    file = path(@linked, "aaaa")
+    FileUtils.mkdir_p(File.dirname(file))
+    File.write(file, "local file")
+    output, status = run_app(@linked, "reset")
+    refute status.success?, output
+    assert_includes output, "conflicting local upload"
+    assert_equal "local file", File.read(file)
+    assert_equal "previous", connection(@target) { |db| db.exec("SELECT token FROM resources").getvalue(0, 0) }
+    assert_empty names.grep(/\Arailtree_clone_/)
+  end
+
   def test_reset_checks_the_prepared_clone_before_cleanup_and_publishes_it_once
     add_upload("aaaa", "cover", service: "covers")
     connection(@source) { |db| db.exec("UPDATE active_storage_blobs SET service_name = 'local'") }

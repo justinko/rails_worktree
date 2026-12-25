@@ -40,7 +40,7 @@ module Railtree
       Railtree::Railtie.job_scoping[app] = state
       ActiveSupport.on_load(:active_job) do
         state[:loaded_base] = self
-        self.queue_name_prefix = state[:final_prefix] || prefix.call
+        Railtree::Railtie.scope_job_queues(self, state[:final_prefix] || prefix.call, jobs.queue_name_delimiter || "_")
       end
     end
 
@@ -49,10 +49,30 @@ module Railtree
       scope = Railtree.resource_namespace
       next unless scope && Railtree.config.isolation.action_cable?
       ActiveSupport.on_load(:action_cable) do
-        if cable && cable[:adapter].to_s == "redis"
+        if cable && Railtree::Railtie.cable_adapter(cable) == "redis"
           self.cable = cable.merge(channel_prefix: [ scope, cable[:channel_prefix] ].compact.join(":"))
         end
       end
+    end
+
+    def self.cable_adapter(settings)
+      settings.fetch(:adapter, "redis").to_s
+    end
+
+    # Literal queue_as declarations cache the fully qualified name. Rebuild
+    # those names when the global settings change, leaving dynamic blocks alone.
+    def self.scope_job_queues(base, prefix, delimiter)
+      return if base.queue_name_prefix == prefix && base.queue_name_delimiter == delimiter
+
+      queues = base.descendants.filter_map do |job|
+        name = job.queue_name
+        next unless name.is_a?(String) && job.queue_name_prefix == base.queue_name_prefix
+        next if name == job.superclass.queue_name
+        [ job, name.delete_prefix(job.queue_name_from_part("")) ]
+      end
+      base.queue_name_prefix = prefix
+      base.queue_name_delimiter = delimiter
+      queues.each { |job, name| job.queue_as(name) }
     end
 
     def self.job_scoping
@@ -151,8 +171,7 @@ module Railtree
         final_prefix = jobs.queue_name_prefix = state[:prefix].call
         state[:final_prefix] = final_prefix
         if (base = state[:loaded_base])
-          base.queue_name_prefix = final_prefix
-          base.queue_name_delimiter = jobs.queue_name_delimiter || "_"
+          Railtree::Railtie.scope_job_queues(base, final_prefix, jobs.queue_name_delimiter || "_")
         end
       end
 
@@ -178,7 +197,11 @@ module Railtree
 
     rake_tasks do
       DatabaseUrls.require_isolation!
-      Railtree::Railtie.verify_checkout!
+      # These tasks require db:load_config, which boots Rails and verifies the
+      # checkout. Leave the one-use reclaim grant for that boot.
+      tasks = Rake.application.top_level_tasks
+      reclaiming = Env.reset? && ENV[Env::RECLAIM] && tasks.one? && %w[railtree:setup railtree:pre_setup].include?(tasks.first)
+      Railtree::Railtie.verify_checkout! unless reclaiming
 
       linked_task = lambda do |name, error_message, &block|
         task name => "db:load_config" do
