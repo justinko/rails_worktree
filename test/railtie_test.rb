@@ -15,7 +15,7 @@ class RailtieTest < Minitest::Test
     assert_equal "app_test", result.fetch("test")
     assert_equal "session_id", result.fetch("cookie")
     assert_equal "Symbol", result.fetch("cookie_class")
-    assert_equal "cache", result.fetch("namespace")
+    assert_equal "app_main_development:cache", result.fetch("namespace")
     assert_equal false, result.fetch("linked")
     assert_nil result.fetch("worktree")
   end
@@ -43,7 +43,7 @@ class RailtieTest < Minitest::Test
     assert_equal "app_#{identity}_test", result.fetch("test")
     assert_equal "session_id_#{identity}", result.fetch("cookie")
     assert_equal "Symbol", result.fetch("cookie_class")
-    assert_equal "cache:#{identity}", result.fetch("namespace")
+    assert_equal "app_#{identity}_development:cache", result.fetch("namespace")
     assert_equal true, result.fetch("linked")
     assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
     assert_equal identity, result.fetch("worktree")
@@ -60,7 +60,7 @@ class RailtieTest < Minitest::Test
 
     assert_equal "app_#{identity}_test", result.fetch("test")
     assert_equal "session_id", result.fetch("cookie")
-    assert_equal "cache:#{identity}", result.fetch("namespace")
+    assert_equal "app_#{identity}_test:cache", result.fetch("namespace")
   end
 
   def test_conflicting_database_urls_fail_without_printing_credentials

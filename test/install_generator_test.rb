@@ -27,6 +27,7 @@ class InstallGeneratorTest < Minitest::Test
     refute_includes File.read(file(".claude/settings.json")), "hooks"
     settings = YAML.safe_load_file(file("config/railtree.yml"))
     assert_equal "worktree", settings.dig("server", "hostname")
+    assert_equal Railtree::Config::ISOLATION_DEFAULTS, settings.fetch("isolation")
     refute settings.key?("database")
     File.write(file("bin/worktree"), "custom setup")
     File.write(file("config/railtree.yml"), "name: saved")
