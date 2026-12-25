@@ -8,6 +8,11 @@ Run multiple copies of your Rails app side by side, each with its own databases,
 Railtree uses the Git checkout path to identify a worktree. Switching branches keeps the same
 database and port. The main checkout keeps its existing database names. Production never inspects Git.
 
+**Using Railtree 0.x?** Replace the old `bin/worktree` and configure
+[`config/railtree.yml`](#configuration) before booting a linked checkout. Railtree 1.0
+ignores `config/worktree.yml`, which can leave the checkout using the main databases.
+See the [1.0 release notes](CHANGELOG.md#100) for other breaking changes.
+
 ## Quick start
 
 Railtree requires Ruby 3.3+, Rails 8.0+, and Git. Add it to your Gemfile outside any environment group.
@@ -599,7 +604,8 @@ With `database.prune: true`, the custom command must run `bin/rails db:prepare` 
 ## bin/worktree
 
 ```
-bin/worktree                                  set up, then start the server (same as `up`)
+bin/worktree                                  set up, then start the server
+bin/worktree up [--strategy=S] [--reset]      same, with optional setup flags
 bin/worktree setup [--strategy=S] [--reset]   set up only
 bin/worktree server                           start the server without setup
 bin/worktree reset [--strategy=S]             rebuild development and test databases
@@ -748,6 +754,18 @@ registration for retry.
 - Every existing target must have matching Rails environment metadata. Missing or
   unexpected metadata, an active connection, or changed ownership prevents cleanup.
   The gem rechecks the inventory and never terminates sessions.
+
+## Versioning
+
+Starting with 1.0.0, Railtree follows [Semantic Versioning](https://semver.org/).
+Patch releases fix bugs, minor releases add backward-compatible features, and
+breaking changes require a new major version.
+
+The public API covers the documented generator options, `bin/worktree` commands,
+flags and JSON fields, configuration settings, Ruby helpers and callbacks.
+It also covers how Railtree identifies checkouts and names their databases.
+Scripts should use `info --json` or `doctor --json`. Human-readable output and
+internal files under Git's directory can change between releases.
 
 ## Development
 

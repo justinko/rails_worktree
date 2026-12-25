@@ -1,69 +1,60 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+
+Railtree 1.0 is the first stable release. Run the same Rails app in several Git
+worktrees, sign in as different users in the same browser, and run jobs and
+tests without sharing a development database. The [documented public API](https://github.com/justinko/railtree/blob/v1.0.0/README.md#versioning)
+now follows Semantic Versioning.
+
+### Breaking changes for 0.x users
+
+**Before booting a linked checkout**, replace the old `bin/worktree` and move
+your settings to the [nested configuration in `config/railtree.yml`](https://github.com/justinko/railtree/blob/v1.0.0/README.md#configuration).
+The installer preserves existing files. Railtree ignores `config/worktree.yml`,
+so a checkout with only the old file can connect to the main databases.
+
+- Update launchers and agent hooks to use the `setup`, `server`, `reset` and
+  `hook` subcommands in place of `--skip-server`, `--server`, `--reset` and
+  `--agent-hook`. Use `Railtree.port` to read the port before Rails boots.
+- Review existing databases before reuse or cleanup. The checkout slug now
+  uses up to eight characters, custom database names can change, and Railtree
+  stores checkout and registry data in new locations. Setup discovers managed
+  PostgreSQL roles from `database.yml` automatically.
+- Rename `config.railtree.mailer` to `config.railtree.mailer_urls` and
+  `config.railtree.session_store` to `config.railtree.session_cookie`.
+  Both `prepare_primary_clone` and `before_database_drop` now take
+  `(connection, target)`. `Railtree.suffixed` preserves symbols and strings.
+- Drain or move pending jobs before switching queue names. Configure workers
+  to subscribe to the queues returned by `Railtree.queue_name`.
 
 ### Worktree isolation
 
-- Use distinct localhost subdomains for linked worktrees and support named
-  service ports. Scope Redis caches, Redis-backed Action Cable channels,
-  Active Job queues and `Railtree.namespace` keys by app, checkout and
-  environment by default. Subscribe workers using `Railtree.queue_name`.
-- Restrict setup to development and test, servers to development and resets to
-  linked development. Track checkout ownership without enabling automatic
-  deletion. Use `bin/worktree adopt IDENTITY` only after reviewing old data.
-- Add `bin/worktree doctor [--json] [--strict]`, optional provisioning and
-  shared storage warnings. Both `prepare_primary_clone` and `before_database_drop`
-  now receive `(connection, target)`.
+- Open each linked worktree on a distinct localhost subdomain. Use
+  `server.services` to assign ports to additional processes such as Vite.
+- Keep Redis cache entries, Redis-backed Action Cable channels and Active Job
+  queues separate by app, checkout and environment, including on main in
+  development and test. Use `Railtree.namespace` for your own keys.
+- Run `bin/worktree doctor` to check database and service settings, or
+  `bin/worktree info` to inspect a checkout without booting Rails. Both support
+  `--json`. Add `--strict` to make diagnostics fail on warnings.
+- Track checkout ownership even when pruning is off. Preview cleanup with
+  `bin/worktree prune --dry-run`. Use `bin/worktree adopt IDENTITY` to reuse
+  previously recorded data after reviewing it.
 
-### Breaking changes (v1.0 redesign)
+### Setup and PostgreSQL
 
-- Rename `config/worktree.yml` to `config/railtree.yml` with a strictly validated
-  nested schema (`name`, `server`, `isolation`, `setup`, `database`, `database.clone`,
-  `database.seeded`). Unknown keys now raise `Railtree::Error`.
-- Replace mixed `bin/worktree` flags and colon commands with an `OptionParser`-backed
-  subcommand CLI (`up`, `setup`, `server`, `reset`, `prune [--dry-run]`, `archive`,
-  `template status|refresh|remove`, `exec`, `info [--json]`, `hook`,
-  `version`, `help`). Unknown commands and flags fail loudly with a non-zero exit.
-- Replace `Railtree::Server.port` with `Railtree.port` and `Railtree::Setup.marker_path`
-  with `Railtree::StateStore#setup_marker_path`. Remove the standalone `railtree:prepare`
-  and `railtree:reset` tasks. Use `bin/worktree setup` and `bin/worktree reset`.
-- Move all on-disk state under `<common_dir>/railtree/<app>/` and
-  `<git_dir>/railtree/<app>/` using a unified versioned `registry.json` (`version: 1`)
-  and `checkout.json`. Remove the `clone-v2:` UUID-prefix compatibility hack and legacy
-  `railtree-seeded-v1:` PostgreSQL comment parser in favor of structured JSON database comments.
-- Auto-discover managed development roles from `config/database.yml` during
-  PostgreSQL setup and registration, removing the redundant `databases:` config list.
-- Separate `setup.seed` (per-checkout `db:seed`) from `database.seeded.seed_file`
-  (reusable template seed file) and add configurable `database.seeded.cache_size`
-  and `server.port_range`.
-- Rename `config.railtree.mailer` to `config.railtree.mailer_urls` and
-  `config.railtree.session_store` to `config.railtree.session_cookie`.
-- Shorten the worktree identity slug from 12 to 8 characters (`<slug8>_<hash8>`,
-  max 17 bytes) and insert `_<identity>` before trailing `_development`/`_test`
-  suffixes on non-conventional database names instead of duplicating the environment name.
-- Preserve `Symbol` vs `String` return types in `Railtree.suffixed`.
+- Choose fresh setup, a development clone or a reusable seeded template with
+  `database.strategy`. Railtree caches up to three seeded templates by default
+  and reuses them across branches when the inputs match.
+- Use `setup.seed` to run seeds per checkout and `setup.provision` with
+  `config.railtree.after_setup` to provision external resources for that checkout.
+- Copy referenced local Active Storage uploads when cloning the development
+  primary. Set `database.clone.copy_uploads: false` to skip the copy. Conflicting
+  files stop a reset before Railtree drops the existing databases.
 
-### Improvements
+### Community contributions
 
-- Copy checkout-local Active Storage uploads when cloning the PostgreSQL development
-  primary. Set `database.clone.copy_uploads: false` to skip the copy. If the source
-  file is missing, an existing upload must match the blob's size and checksum.
-  Conflicts stop setup before reset drops any databases.
-- Extract `Railtree::PostgreSQL::Client` (and cohesive `Railtree::PostgreSQL::*`
-  collaborators) using a dedicated isolated `ActiveRecord::ConnectionAdapters::ConnectionHandler`
-  for maintenance and verification queries. Cleanup releases idle target connections before
-  checking for other clients and switches `ActiveRecord::Base` only for application callbacks.
-- Consolidate development worktree setup into a single Rails boot (`railtree:setup` /
-  `railtree:pre_setup`) and track newly created empty databases via PostgreSQL OID diffs.
-- Detect Git worktrees in pure Ruby by reading `.git` and `commondir` directly,
-  avoiding a `git rev-parse` subprocess spawn on every development and test Rails boot.
-- Support `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
-  `bin/worktree info [--json]`.
-- Add `Railtree.linked?`, `Railtree.namespace(key, separator: "_")`, and
-  `Railtree.port(service = nil, root: nil)` (with deterministic secondary service
-  ports such as `Railtree.port(:vite)`).
-- Check both IPv4 (`127.0.0.1`) and IPv6 (`::1`) loopback availability before
-  starting the local server, and decouple the hardcoded Portless patch version.
 - Use `bin/worktree exec` to point a single Rails console, dbconsole, or runner
   at another database. Set `database.url_overrides: [primary]` to allow the same
   override with native Rails commands for that role. Thanks to [Janko Marohnić](https://github.com/janko)
