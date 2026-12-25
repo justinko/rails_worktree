@@ -84,21 +84,42 @@ module Railtree
         configs = ActiveRecord::Base.configurations
         ISOLATED_ENVIRONMENTS.each do |env|
           roles = configs.configs_for(env_name: env, include_hidden: true)
-          if roles.empty?
-            warn(env, "No configured database")
-          elsif roles.any? { |db| !db.database_tasks? && !db.replica? }
-            warn(env, "Unmanaged database may be shared")
-          elsif roles.all? { |db| isolated_database?(db) }
-            pass(env, "Database targets scoped to this checkout")
-          else
+          next warn(env, "No configured database") if roles.empty?
+
+          external, managed = roles.partition do |db|
+            !db.database_tasks? && !db.replica? && Railtree.config.external_databases.include?(db.name)
+          end
+          warn(env, "Unmanaged database may be shared") if external.any?
+          if env == Rails.env && !active_primary_matches?(configs.find_db_config(env))
+            error(env, "The active primary connection does not match the configured database")
+          elsif managed.any? { |db| !isolated_database?(db) }
             error(env, "Cannot verify resolved database targets")
+          elsif managed.any?
+            pass(env, "Managed database targets scoped to this checkout")
           end
         end
       end
 
+      # Inspect the pool without checking out a connection or printing credentials.
+      def active_primary_matches?(expected)
+        active = ActiveRecord::Base.connection_db_config
+        return false unless expected && active && active.adapter == expected.adapter
+        if active.adapter == "sqlite3"
+          return true if active.database == expected.database
+          return false unless [active, expected].all? { |db| DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current) }
+          return false if [active.database, expected.database].include?(":memory:")
+          File.expand_path(active.database, Rails.root) == File.expand_path(expected.database, Rails.root)
+        else
+          keys = %i[database host port socket schema_search_path]
+          active.configuration_hash.values_at(*keys) == expected.configuration_hash.values_at(*keys)
+        end
+      rescue ActiveRecord::ConnectionNotEstablished
+        false
+      end
+
       def isolated_database?(db)
         if db.adapter == "sqlite3"
-          db.database == ":memory:" || local_path?(db.database)
+          DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current)
         else
           db.database.to_s.include?("_#{Railtree.identity}_#{db.env_name}")
         end

@@ -82,6 +82,20 @@ module Railtree
       settings
     end
 
+    # SQLite paths are relative to the app but can live anywhere in its checkout.
+    def self.local_sqlite_path?(name, tree)
+      return true if name == ":memory:"
+      return false unless name.is_a?(String) && !name.empty? && !name.start_with?("file:")
+      path = File.expand_path(name, tree.app_root)
+      return false unless path.start_with?("#{tree.root}/")
+      parent = path
+      parent = File.dirname(parent) until File.exist?(parent) || File.symlink?(parent)
+      real = File.realpath(parent)
+      real == tree.root || real.start_with?("#{tree.root}/")
+    rescue SystemCallError, ArgumentError
+      false
+    end
+
     private
       def isolated_name(db, env, role)
         name = db.fetch("database")
@@ -95,7 +109,10 @@ module Railtree
 
         case db["adapter"]
         when "sqlite3"
-          sqlite_path(name)
+          unless self.class.local_sqlite_path?(name, @tree)
+            raise Error, "SQLite databases must be inside this worktree. Use a checkout-local path in database.yml."
+          end
+          name
         when "postgresql", "mysql2", "trilogy"
           identity = @tree.identity
           standard = @config.database(env, identity:)
@@ -122,19 +139,6 @@ module Railtree
         else
           raise Error, "Unsupported adapter for #{env}.#{role}. Set database: false in #{Config::FILE} to manage isolation yourself."
         end
-      end
-
-      def sqlite_path(name)
-        return name if name == ":memory:"
-        path = File.expand_path(name, @tree.app_root)
-        parent = path
-        parent = File.dirname(parent) until File.exist?(parent) || File.symlink?(parent)
-        real = File.realpath(parent)
-        if name.start_with?("file:") || !path.start_with?("#{@tree.root}/") ||
-            !(real == @tree.root || real.start_with?("#{@tree.root}/"))
-          raise Error, "SQLite databases must be inside this worktree. Use a checkout-local path in database.yml."
-        end
-        name
       end
   end
 end

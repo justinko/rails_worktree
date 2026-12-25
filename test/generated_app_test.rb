@@ -23,6 +23,67 @@ class GeneratedAppTest < Minitest::Test
     assert_empty %w[development test hostname session cache checkout] - report.fetch("checks").map { |item| item["check"] }
   end
 
+  def test_doctor_rejects_a_redirected_active_primary
+    generate
+    File.write(File.join(@linked, "config/initializers/redirect.rb"), <<~'RUBY')
+      ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: "../shared.sqlite3")
+    RUBY
+    checks = database_checks(@linked, success: false)
+    assert_equal ["error"], checks.map { |item| item["status"] }
+    assert_includes checks.first.fetch("message"), "active primary"
+  end
+
+  def test_doctor_checks_managed_roles_even_with_an_external_database
+    generate
+    File.write(File.join(@linked, "config/railtree.yml"), "name: main\ndatabase:\n  external: [reporting]\n")
+    File.write(File.join(@linked, "config/database.yml"), <<~YAML)
+      development:
+        primary:
+          adapter: sqlite3
+          database: storage/development.sqlite3
+        reader:
+          adapter: sqlite3
+          database: storage/development.sqlite3
+          replica: true
+        reporting:
+          adapter: sqlite3
+          database: ../reporting.sqlite3
+          database_tasks: false
+    YAML
+    checks = database_checks(@linked, success: true)
+    assert_equal %w[pass warn], checks.map { |item| item["status"] }.sort
+    %w[primary reader].each do |role|
+      File.write(File.join(@linked, "config/initializers/redirect.rb"), <<~RUBY)
+        settings = ActiveRecord::Base.configurations.configs_for(env_name: "development", include_hidden: true)
+        roles = settings.to_h { |db| [db.name, db.configuration_hash.dup] }
+        roles.fetch("#{role}")[:database] = "../shared.sqlite3"
+        ActiveRecord::Base.configurations = { "development" => roles }
+        ActiveRecord::Base.establish_connection(:development)
+      RUBY
+      checks = database_checks(@linked, success: false)
+      assert_equal %w[error warn], checks.map { |item| item["status"] }.sort
+    end
+  end
+
+  def test_doctor_accepts_sqlite_in_a_sibling_directory_inside_the_checkout
+    generate
+    app = File.join(@linked, "web")
+    Dir.mkdir(app)
+    Dir.children(@linked).each do |name|
+      FileUtils.mv(File.join(@linked, name), app) unless %w[.git web].include?(name)
+    end
+    File.write(File.join(app, "config/database.yml"), <<~YAML)
+      development:
+        adapter: sqlite3
+        database: ../db/development.sqlite3
+      test:
+        adapter: sqlite3
+        database: ../db/test.sqlite3
+    YAML
+    checks = database_checks(app, success: true)
+    assert_equal ["pass"], checks.map { |item| item["status"] }
+  end
+
   def test_api_without_active_record
     generate("--api", "--skip-active-record", reject_clone: true)
     refute_includes @install_output, "PostgreSQL detected"
@@ -146,6 +207,13 @@ class GeneratedAppTest < Minitest::Test
   end
 
   private
+    def database_checks(root, success:)
+      output, status = Open3.capture2e(@env, "bin/worktree", "doctor", "--json", chdir: root)
+      assert_equal success, status.success?, output
+      refute_includes output, "shared.sqlite3"
+      JSON.parse(output).fetch("checks").select { |item| item["check"] == "development" }
+    end
+
     def generate(*options, connection: nil, install: [], reject_clone: false)
       @env = ENV.keys.grep(/\A(?:PG|MYSQL|.*DATABASE_URL\z)/).to_h { |key| [ key, nil ] }
       @env.merge!("RAILS_ENV" => "development", "RAILS_MASTER_KEY" => nil, "PORT" => nil,
