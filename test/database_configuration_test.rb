@@ -28,9 +28,13 @@ class DatabaseConfigurationTest < Minitest::Test
           "primary" => base,
           "reader" => base.merge("replica" => true),
           "queue" => base.merge("database" => "jobs"),
+          "analytics" => base.merge("database" => "analytics_development"),
           "cache" => base.merge("database" => @config.database("development", "cache", identity: @identity))
         },
-        "test" => base.merge("database" => "jobs"),
+        "test" => {
+          "primary" => base.merge("database" => "jobs"),
+          "analytics" => base.merge("database" => "analytics_test")
+        },
         "production" => base.merge("database" => "shop_live")
       }
       isolated = @isolation.apply(original)
@@ -39,7 +43,10 @@ class DatabaseConfigurationTest < Minitest::Test
       assert_equal dev["primary"]["database"], dev["reader"]["database"]
       assert_equal 8, dev["primary"]["pool"]
       assert_equal "jobs_#{@identity}_development", dev["queue"]["database"]
-      assert_equal "jobs_#{@identity}_test", isolated["test"]["database"]
+      # Non-conventional names ending in _development insert identity before _development instead of duplicating it.
+      assert_equal "analytics_#{@identity}_development", dev["analytics"]["database"]
+      assert_equal "jobs_#{@identity}_test", isolated["test"]["primary"]["database"]
+      assert_equal "analytics_#{@identity}_test", isolated["test"]["analytics"]["database"]
       assert_equal original["development"]["cache"], dev["cache"]
       assert_equal original["production"], isolated["production"]
       assert_equal "shop_development", base["database"]
@@ -77,7 +84,7 @@ class DatabaseConfigurationTest < Minitest::Test
   def test_unmanaged_database_must_be_explicitly_shared
     raw = { "test" => { "catalog" => { "adapter" => "postgresql", "database" => "external", "database_tasks" => false } } }
     assert_raises(Railtree::Error) { @isolation.apply(raw) }
-    config = Railtree::Config.new(@linked, "name" => "shop", "external_databases" => ["catalog"])
+    config = Railtree::Config.new(@linked, "name" => "shop", "database" => { "external" => [ "catalog" ] })
     assert_equal raw, Railtree::DatabaseIsolation.new(config, @tree).apply(raw)
   end
 

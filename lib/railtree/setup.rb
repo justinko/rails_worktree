@@ -3,18 +3,13 @@ require "securerandom"
 require_relative "server"
 
 module Railtree
-  # Prepares a checkout for development (bin/worktree). Orca, Codex, and Claude Code run it when
-  # they create a worktree; it is also safe to rerun by hand.
-  #
-  #   --skip-server  prepare only, do not exec bin/dev
-  #   --reset        discard checkout data and rebuild with the selected strategy
-  #   --agent-hook   for agent session hooks: only act in a linked worktree that has not been set
-  #                  up yet, send progress to stderr and a short summary to stdout
+  # Prepares a checkout for development (invoked by Railtree::CLI / bin/worktree).
+  # Orca, Codex, and Claude Code run it for new worktrees; it is also safe to rerun by hand.
   class Setup
-    TEMPLATE_ACTIONS = %w[template:status template:refresh template:remove].freeze
+    TEMPLATE_ACTIONS = %w[status refresh remove].freeze
 
     def self.marker_path(worktree, config)
-      worktree.git_path("railtree-#{config.name}-setup")
+      StateStore.new(worktree, config).setup_marker_path
     end
 
     attr_reader :root, :config, :worktree, :environment
@@ -24,85 +19,148 @@ module Railtree
       @environment = environment
     end
 
-    def run(arguments)
-      DatabaseUrls.require_isolation!
-      if arguments.first == "with-database-urls"
-        return Dir.chdir(root) do
-          unless ISOLATED_ENVIRONMENTS.include?(rails_env) && GitWorktree.new(root).linked? && Config.load(root).database?
-            raise Error, "Database URL overrides require isolation in a linked development or test checkout"
-          end
-          DatabaseUrls.run(arguments.drop(1))
-        end
-      end
-      raise Error, DatabaseUrls::USAGE if arguments.include?("with-database-urls")
+    def up(reset: false, strategy: nil)
+      run_setup(reset:, strategy:, start_server: true)
+    end
 
-      strategies = arguments.grep(/\A--database-strategy/)
-      if strategies.any? && (strategies.length != 1 || !strategies.first.start_with?("--database-strategy="))
-        raise Error, "Use --database-strategy=fresh, clone or seeded once"
+    def setup(reset: false, strategy: nil, agent_hook: false)
+      run_setup(reset:, strategy:, agent_hook:, start_server: false)
+    end
+
+    def server
+      DatabaseUrls.require_isolation!
+      Dir.chdir(root) do
+        @config = Config.load(root)
+        @worktree = GitWorktree.new(root)
+        start_server
       end
-      strategy = strategies.first&.delete_prefix("--database-strategy=")
-      template = arguments.find { |arg| arg.start_with?("template:") }
-      if template && (!arguments.one? || !TEMPLATE_ACTIONS.include?(template))
-        raise Error, "Usage: bin/worktree template:status, template:refresh or template:remove"
+    end
+
+    def prune(dry_run: false)
+      run_cleanup("prune", dry_run:)
+    end
+
+    def archive
+      run_cleanup("archive")
+    end
+
+    def template(action)
+      DatabaseUrls.require_isolation!
+      unless TEMPLATE_ACTIONS.include?(action)
+        raise Error, "Usage: bin/worktree template status|refresh|remove"
       end
-      action = arguments.find { |argument| %w[prune archive].include?(argument) }
-      if action
-        raise Error, "Usage: bin/worktree #{action}" unless arguments.one?
-        raise Error, "Worktree cleanup requires development" unless development?
-      end
-      arguments = arguments.dup
-      agent_hook = arguments.delete("--agent-hook")
-      reset = arguments.include?("--reset")
-      skip_server = agent_hook || arguments.include?("--skip-server")
 
       Dir.chdir(root) do
-        @config = Config.load(root, strategy:)
+        @config = Config.load(root)
         @worktree = GitWorktree.new(root)
-        if strategy || template
-          raise Error, "Database strategies require a linked development checkout" unless linked_development?
-          raise Error, "Database strategies require managed setup" if config.setup_command || !config.database?
-        end
-        return start_server if arguments == ["--server"] && !agent_hook
-        raise Error, "Only a linked worktree can be archived" if action == "archive" && !worktree.linked?
-        return if agent_hook && !needs_agent_setup?
+        raise Error, "Template commands require a linked development checkout" unless linked_development?
+        raise Error, "Template commands require managed setup" if config.setup_command || !config.database?
+        raise Error, "Template commands require database.strategy: seeded" unless config.database_strategy == "seeded"
 
-        if action || (config.database? && ISOLATED_ENVIRONMENTS.include?(rails_env) && worktree.linked?)
-          DatabaseUrls.check_management!(environment)
-        end
-        if template
-          raise Error, "Template commands require database_strategy: seeded" unless config.database_strategy == "seeded"
-          link_files
-          return command(copy_environment, "bin/rails", "railtree:#{template}", out: :out)
-        end
-
-        summary = $stdout
-        $stdout = $stderr if agent_hook
-
-        with_checkout_lock(action) do
-          return if agent_hook && !needs_agent_setup?
-          link_files if development?
-          if action
-            cleanup(action)
-            FileUtils.rm_f(marker_path) if action == "archive"
-            return
-          end
-          prepare(reset:)
-        end
-        report(summary)
-
-        unless skip_server
-          puts "\n== Starting development server =="
-          $stdout.flush
-          start_server
-        end
-      ensure
-        $stdout = STDOUT
+        DatabaseUrls.check_management!(environment)
+        link_files
+        command(copy_environment, "bin/rails", "railtree:template:#{action}", out: :out)
       end
-    rescue Error => error
-      abort error.message
+    end
+
+    def exec(arguments, roles: "primary")
+      DatabaseUrls.require_isolation!
+      Dir.chdir(root) do
+        unless ISOLATED_ENVIRONMENTS.include?(rails_env) && GitWorktree.new(root).linked? && Config.load(root).database?
+          raise Error, "Database URL overrides require isolation in a linked development or test checkout"
+        end
+        DatabaseUrls.run(arguments, roles:)
+      end
+    end
+
+    def info
+      Dir.chdir(root) do
+        @config = Config.load(root)
+        @worktree = GitWorktree.new(root)
+        id = worktree.identity if worktree.linked?
+        store = StateStore.new(worktree, config) if worktree.linked?
+
+        data = {
+          "app" => config.name,
+          "root" => worktree.root,
+          "app_root" => worktree.app_root,
+          "linked" => worktree.linked?,
+          "identity" => id,
+          "service_name" => config.service_name(worktree),
+          "port" => (config.portless? ? nil : config.port(worktree)),
+          "url" => config.url(worktree),
+          "setup_completed" => (store ? File.exist?(store.setup_marker_path) : nil),
+          "database" => if config.database?
+            {
+              "strategy" => config.database_strategy,
+              "prune" => config.prune?,
+              "conventional_estimates" => {
+                "development" => config.database("development", identity: id),
+                "test" => config.database("test", identity: id)
+              }
+            }
+          else
+            false
+          end
+        }
+        data
+      end
     end
 
     private
+      def run_setup(reset:, strategy:, agent_hook: false, start_server: false)
+        DatabaseUrls.require_isolation!
+        Dir.chdir(root) do
+          @config = Config.load(root, strategy:)
+          @worktree = GitWorktree.new(root)
+          if strategy
+            raise Error, "Database strategies require a linked development checkout" unless linked_development?
+            raise Error, "Database strategies require managed setup" if config.setup_command || !config.database?
+          end
+          return if agent_hook && !needs_agent_setup?
+
+          if config.database? && ISOLATED_ENVIRONMENTS.include?(rails_env) && worktree.linked?
+            DatabaseUrls.check_management!(environment)
+          end
+
+          summary = $stdout
+          $stdout = $stderr if agent_hook
+
+          with_checkout_lock(nil) do
+            return if agent_hook && !needs_agent_setup?
+            link_files if development?
+            prepare(reset:)
+          end
+          report(summary)
+
+          if start_server
+            puts "\n== Starting development server =="
+            $stdout.flush
+            start_server_process
+          end
+        ensure
+          $stdout = STDOUT
+        end
+      end
+
+      def run_cleanup(action, dry_run: false)
+        DatabaseUrls.require_isolation!
+        raise Error, "Worktree cleanup requires development" unless development?
+
+        Dir.chdir(root) do
+          @config = Config.load(root)
+          @worktree = GitWorktree.new(root)
+          raise Error, "Only a linked worktree can be archived" if action == "archive" && !worktree.linked?
+
+          DatabaseUrls.check_management!(environment)
+          with_checkout_lock(action) do
+            link_files if development?
+            cleanup(action, dry_run:)
+            FileUtils.rm_f(marker_path) if action == "archive" && !dry_run
+          end
+        end
+      end
+
       def rails_env
         environment.fetch("RAILS_ENV", environment.fetch("RACK_ENV", "development"))
       end
@@ -113,11 +171,19 @@ module Railtree
         development? && worktree.linked?
       end
 
+      def store
+        StateStore.new(worktree, config)
+      end
+
       def marker_path
-        self.class.marker_path(worktree, config)
+        store.setup_marker_path
       end
 
       def start_server
+        start_server_process
+      end
+
+      def start_server_process
         command = config.server_command
         command ||= File.executable?("bin/dev") ? [ "bin/dev" ] : [ "bin/rails", "server" ]
         Server.start(config, worktree, command)
@@ -132,20 +198,21 @@ module Railtree
         lock_setup = !action && config.database?
         return yield unless linked_development? && (action == "archive" || lock_setup)
 
-        File.open(worktree.git_path("#{config.name}-setup.lock"), "a") do |lock|
-          raise Error, "Cannot lock worktree setup" unless lock.flock(File::LOCK_EX)
-          yield
-        end
+        store.with_lock(store.setup_lock_path, "Cannot lock worktree setup") { yield }
       end
 
-      def cleanup(action)
+      def cleanup(action, dry_run: false)
         require_relative "registry"
         registry = Registry.new(worktree, config)
-        targets = registry.run(action)
-        return if targets.empty?
+        targets = registry.run(action, dry_run:)
+        if targets.empty?
+          puts "No orphan worktree databases to prune." if dry_run
+          return
+        end
 
-        runner = 'require "railtree/databases"; Railtree::Databases.run(ARGV.fetch(0))'
-        success = system({ "RAILS_ENV" => "development" }, "bin/rails", "runner", runner, action, out: :err)
+        runner = 'require "railtree/databases"; begin; Railtree::Databases.run(ARGV.fetch(0), dry_run: ARGV[1] == "true"); rescue Railtree::Error => error; abort error.message; end'
+        out = dry_run ? :out : :err
+        success = system({ "RAILS_ENV" => "development" }, "bin/rails", "runner", runner, action, dry_run.to_s, out:)
         if action == "prepare"
           # A failed boot can be tolerated only if this instance owns its registration.
           if registry.run(action).include?(worktree.root)
@@ -162,17 +229,20 @@ module Railtree
         Registry.new(worktree, config).copied_primary?
       end
 
-      def copy_environment
-        { "RAILTREE_SETUP" => worktree.identity, "RAILTREE_DATABASE_STRATEGY" => config.database_strategy }
+      def copy_environment(reset: false)
+        {
+          "RAILTREE_SETUP" => worktree.identity,
+          "RAILTREE_DATABASE_STRATEGY" => config.database_strategy,
+          "RAILTREE_RESET" => (reset ? "1" : nil)
+        }
       end
 
       def prepare(reset:)
-        raise Error, "Cannot run --reset with database: false. Railtree cannot verify the target databases." if reset && !config.database?
-        raise Error, "Configure reset in your custom setup command" if reset && config.setup_command
+        raise Error, "Cannot run reset with database: false. Railtree cannot verify the target databases." if reset && !config.database?
+        raise Error, "Configure reset in your custom setup.command" if reset && config.setup_command
         @app_url = config.url(worktree) if development?
-        # Copy resets run preparation cleanup in Rails after strategy validation.
+
         copy_setup = linked_development? && (config.copy? || (reset && copied_primary?))
-        cleanup("prepare") if config.prune? && linked_development? && !(reset && copy_setup)
 
         # Child processes inherit file descriptors, so send their output where ours goes.
         out = $stdout.equal?($stderr) ? :err : :out
@@ -182,7 +252,9 @@ module Railtree
           setup_environment.merge!(copy_environment)
           test_environment.merge!(copy_environment)
         end
+
         if config.setup_command
+          cleanup("prepare") if config.prune? && linked_development?
           setup_environment.delete("SKIP_TEST_DATABASE")
           if config.prune? && linked_development?
             FileUtils.rm_f(marker_path)
@@ -191,25 +263,35 @@ module Railtree
           command(setup_environment, *config.setup_command, out:)
           Registry.new(worktree, config).verify_setup!(setup_id) if setup_id
         elsif config.database?
-          if copy_setup
-            tasks = []
-            tasks << "railtree:reset" if reset
-            tasks << "railtree:prepare" if config.copy?
-            command(copy_environment, "bin/rails", *tasks, out:)
-            reset = false
-          end
-          task = reset ? "db:reset" : "db:prepare"
-          if File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
+          has_bin_setup = File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
+          if has_bin_setup
+            if copy_setup
+              command(copy_environment(reset:), "bin/rails", "railtree:pre_setup", out:)
+              reset = false
+            elsif config.prune? && linked_development?
+              cleanup("prepare")
+            end
             command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
+            command("bin/rails", "db:seed", out:) if config.seed? && !reset
+            task = reset ? "db:reset" : "db:prepare"
+            command(test_environment, "bin/rails", task, out:) if linked_development?
+          elsif linked_development?
+            warn "Skipping bin/setup without --skip-server support. Set setup.command to customize setup." if File.exist?("bin/setup")
+            # Single-boot development setup: combines cleanup, copy/reset, db:prepare,
+            # metadata initialization, and optional db:seed in one Rails process.
+            dev_env = setup_environment.merge(copy_environment(reset:))
+            command(dev_env, "bin/rails", "railtree:setup", out:)
+            test_task = (reset && !copy_setup) ? "db:reset" : "db:prepare"
+            command(test_environment, "bin/rails", test_task, out:)
           else
-            warn "Skipping bin/setup without --skip-server support. Set setup_command to customize setup." if File.exist?("bin/setup")
+            warn "Skipping bin/setup without --skip-server support. Set setup.command to customize setup." if File.exist?("bin/setup")
+            task = reset ? "db:reset" : "db:prepare"
             command(setup_environment, "bin/rails", task, out:)
+            command("bin/rails", "db:seed", out:) if config.seed? && !reset
           end
-          command("bin/rails", "db:seed", out:) if config.seed? && !reset
-          command(test_environment, "bin/rails", task, out:) if linked_development?
         end
 
-        FileUtils.touch(marker_path) if linked_development?
+        store.touch(marker_path) if linked_development?
       end
 
       def link_files
@@ -238,14 +320,21 @@ module Railtree
         io.puts "Worktree: #{identity}" if identity
         if config.prune? && identity
           io.puts "Development database: #{config.database("development", identity:)}"
-          config.databases.each do |role|
+          recorded_roles.each do |role|
             io.puts "Development #{role} database: #{config.database("development", role, identity:)}"
           end
           io.puts "Test database: #{config.database("test", identity:)}"
         end
         io.puts "App URL: #{@app_url}"
-        io.puts "Start Rails: bin/worktree --server"
+        io.puts "Start Rails: bin/worktree server"
         config.notes.each { |note| io.puts note }
+      end
+
+      def recorded_roles
+        data = store.read_json(store.registry_path, invalid_message: "")
+        Array(data&.dig("worktrees", worktree.root, "databases"))
+      rescue Error
+        []
       end
   end
 end

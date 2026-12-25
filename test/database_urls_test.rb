@@ -7,7 +7,7 @@ class DatabaseUrlsTest < Minitest::Test
   include RepositoryFixture
   include PostgreSQL
 
-  COMMAND = "with-database-urls"
+  COMMAND = "exec"
   CURRENT = "puts ActiveRecord::Base.connection.current_database"
 
   def setup
@@ -36,15 +36,19 @@ class DatabaseUrlsTest < Minitest::Test
       end
       system("bin/rails", "runner", "puts ActiveRecord::Base.connection.current_database", exception: true)
     APP
-    assert_equal [@scratch, jobs, database("development_cable"), database("development")], output.lines.map(&:strip)
+    assert_equal [ @scratch, jobs, database("development_cable"), database("development") ], output.lines.map(&:strip)
     refute File.exist?(@events)
     refute File.exist?(Railtree::Setup.marker_path(@tree, config))
   end
 
-  def test_console_and_test_runner
+  def test_console_dbconsole_and_test_runner
     output = run_ok(@linked, COMMAND, "console", env: @env.merge("TERM" => "dumb"),
       stdin_data: "#{CURRENT}\nexit\n")
     assert_includes output, @scratch
+
+    db_out = run_ok(@linked, COMMAND, "dbconsole", env: @env, stdin_data: "SELECT current_database();\n")
+    assert_includes db_out, @scratch
+
     run_ok(@linked, COMMAND, "runner", "-e", "test", <<~'APP', env: @env)
       abort unless Rails.env.test?
       abort unless Resource.pluck(:token) == ["keep"]
@@ -59,7 +63,7 @@ class DatabaseUrlsTest < Minitest::Test
 
   def test_named_override_preserves_the_writer_cookies_and_portless_url
     create(database("development"))
-    File.open(File.join(@linked, "config/worktree.yml"), "a") { |io| io.puts "portless: true" }
+    write_config(@linked, "name" => @app, "server" => { "portless" => true }, "database" => { "prune" => true })
     path = File.join(@linked, "config/application.rb")
     File.write(path, File.read(path).sub("config.railtree.urls = false", 'config.session_store :cookie_store, key: "_shop"'))
     output = run_ok(@linked, COMMAND, "--roles=queue", "runner", <<~'APP', env: { "QUEUE_DATABASE_URL" => @url })
@@ -70,8 +74,8 @@ class DatabaseUrlsTest < Minitest::Test
       ActiveRecord::Base.establish_connection(:queue)
       puts ActiveRecord::Base.connection.current_database
     APP
-    assert_equal [database("development"), "_shop_#{@tree.identity}", "session_id_#{@tree.identity}",
-      "test.localhost", @scratch], output.lines.map(&:strip)
+    assert_equal [ database("development"), "_shop_#{@tree.identity}", "session_id_#{@tree.identity}",
+      "test.localhost", @scratch ], output.lines.map(&:strip)
   end
 
   def test_selection_errors_never_echo_the_url
@@ -92,14 +96,14 @@ class DatabaseUrlsTest < Minitest::Test
   end
 
   def test_unsupported_commands_and_checkouts_never_run_setup
-    %w[server test dbconsole rake exec --roles= --roles=queue,].each do |argument|
-      reject(/Usage:/, @linked, COMMAND, argument, "console")
+    %w[server test rake exec --roles= --roles=queue,].each do |argument|
+      reject(/Usage:|invalid option/i, @linked, COMMAND, argument, "console")
     end
-    reject(/Usage:/, @linked, "--reset", COMMAND, "console")
-    File.write(File.join(@linked, "config/worktree.yml"), "name: shop\n")
+    reject(/Unexpected argument|Usage:/, @linked, "--reset", COMMAND, "console")
+    write_config(@linked, "name" => "shop")
     File.write(File.join(@linked, "config/database.yml"), "development:\n  adapter: sqlite3\n  database: local.sqlite3\n")
     reject(/server adapter/, @linked, COMMAND, "console", env: { "DATABASE_URL" => "sqlite3:other.sqlite3" })
-    File.write(File.join(@linked, "config/worktree.yml"), "name: shop\ndatabase: false\n")
+    write_config(@linked, "name" => "shop", "database" => false)
     reject(/require isolation/, @linked, COMMAND, "console")
     refute File.exist?(@events)
     refute File.exist?(File.join(@linked, "other.sqlite3"))
@@ -107,7 +111,7 @@ class DatabaseUrlsTest < Minitest::Test
 
   def test_normal_rails_commands_stay_strict
     create(database("development"))
-    [nil, "1", "true", "invalid"].each do |flag|
+    [ nil, "1", "true", "invalid" ].each do |flag|
       reject(/Worktree database/, @linked, "runner", CURRENT, script: "bin/rails",
         env: @env.merge("RAILTREE_ALLOW_DATABASE_URLS" => flag))
     end
@@ -121,7 +125,7 @@ class DatabaseUrlsTest < Minitest::Test
   def test_postgresql_override_checks_the_decoded_name_before_connecting
     name = @app.ljust(63, "x")
     create(name, token: "original")
-    command = [@linked, COMMAND, "runner", CURRENT]
+    command = [ @linked, COMMAND, "runner", CURRENT ]
     url = "postgresql:///#{name.chop}%78"
     assert_equal name, run_ok(*command, env: { "DATABASE_URL" => url }).strip
     reject(/exceeds 63 bytes/, *command, env: { "DATABASE_URL" => "postgresql:///#{name}x" })
@@ -130,8 +134,8 @@ class DatabaseUrlsTest < Minitest::Test
 
   def test_ordinary_boot_ignores_unused_urls_and_respects_rails_precedence
     unused = { "UNUSED_DATABASE_URL" => "", "OTHER_DATABASE_URL" => "postgresql://bad host/db" }
-    runner = ["runner", "puts ActiveRecord::Base.connection_db_config.database"]
-    [@main, @linked].each do |root|
+    runner = [ "runner", "puts ActiveRecord::Base.connection_db_config.database" ]
+    [ @main, @linked ].each do |root|
       run_ok(root, *runner, script: "bin/rails", env: unused)
     end
     run_ok(@linked, *runner, script: "bin/rails", env: { "RAILS_ENV" => "test", "QUEUE_DATABASE_URL" => "" })
@@ -140,18 +144,17 @@ class DatabaseUrlsTest < Minitest::Test
     File.write(yaml, File.read(yaml).sub("queue:", "queue:\n    url: postgresql:///"))
     run_ok(@linked, *runner, script: "bin/rails", env: { "QUEUE_DATABASE_URL" => "" })
     run_ok(@linked, "db:abort_if_pending_migrations", "--dry-run", script: "bin/rails", env: unused)
-    File.write(File.join(@linked, "config/worktree.yml"), "name: shop\ndatabase: false\n")
+    write_config(@linked, "name" => "shop", "database" => false)
     run_ok(@linked, *runner, script: "bin/rails", env: unused)
   end
 
   def test_external_and_replica_connections_remain_hidden
-    settings = File.join(@linked, "config/worktree.yml")
     yaml = File.join(@linked, "config/database.yml")
     File.write(yaml, File.read(yaml).sub("queue:", "queue:\n    database_tasks: false").sub("cable:", "cable:\n    replica: true"))
     env = { "QUEUE_DATABASE_URL" => @url, "CABLE_DATABASE_URL" => @url }
-    command = [@linked, COMMAND, "--roles=queue,cable", "runner"]
+    command = [ @linked, COMMAND, "--roles=queue,cable", "runner" ]
     reject(/Confirm unmanaged/, *command, CURRENT, env:)
-    File.write(settings, File.read(settings).sub("[queue, cable]", "[cable]") + "external_databases: [queue]\n")
+    write_config(@linked, "name" => @app, "database" => { "prune" => true, "external" => [ "queue" ] })
     run_ok(*command, <<~'APP', env:)
       configs = ActiveRecord::Base.configurations
       abort unless configs.configs_for(env_name: "development").map(&:name) == ["primary"]
@@ -196,7 +199,7 @@ class DatabaseUrlsTest < Minitest::Test
   def test_no_management_in_the_overridden_process_even_for_a_secondary_role
     original = snapshot
     env = { "QUEUE_DATABASE_URL" => @url }
-    command = [@linked, COMMAND, "--roles=queue", "runner"]
+    command = [ @linked, COMMAND, "--roles=queue", "runner" ]
     run_ok(*command, <<~'APP', env:)
       require "railtree/database_cloner"
       require "railtree/seeded_template"
@@ -226,20 +229,19 @@ class DatabaseUrlsTest < Minitest::Test
     register_linked
     env = @env.merge("CALLBACK" => "yes", "PREPARE_CLONE" => "yes")
     original = snapshot
-    registry = File.join(@tree.common_dir, "#{@app}-worktrees.json")
+    registry = @store.registry_path
     records = File.read(registry)
-    settings = File.join(@linked, "config/worktree.yml")
-    base = File.read(settings)
-    %w[--agent-hook --skip-server --reset --database-strategy=clone --database-strategy=seeded archive].each do |action|
-      reject(/connection details only/, @linked, action, env:)
-      reject(/Usage:/, @linked, COMMAND, action)
+
+    [ [ "hook" ], [ "setup" ], [ "reset" ], [ "setup", "--strategy=clone" ], [ "setup", "--strategy=seeded" ], [ "archive" ] ].each do |action|
+      reject(/connection details only/, @linked, *action, env:)
+      reject(/Usage:|invalid option/, @linked, COMMAND, *action)
     end
-    File.write(settings, base + "database_strategy: seeded\n")
-    %w[template:refresh template:remove template:status --reset --skip-server].each do |action|
-      reject(/connection details only/, @linked, action, env: { "QUEUE_DATABASE_URL" => @url })
+    write_config(@linked, "name" => @app, "database" => { "prune" => true, "strategy" => "seeded" })
+    [ [ "template", "refresh" ], [ "template", "remove" ], [ "template", "status" ], [ "reset" ], [ "setup" ] ].each do |action|
+      reject(/connection details only/, @linked, *action, env: { "QUEUE_DATABASE_URL" => @url })
     end
-    File.write(settings, base + "setup_command: [bin/setup, --skip-server]\n")
-    reject(/connection details only/, @linked, "--skip-server", env:)
+    write_config(@linked, "name" => @app, "setup" => { "command" => [ "bin/setup", "--skip-server" ] }, "database" => { "prune" => true })
+    reject(/connection details only/, @linked, "setup", env:)
     refute File.exist?(Railtree::Setup.marker_path(@tree, config))
     assert_equal records, File.read(registry)
     remove_linked
@@ -256,10 +258,10 @@ class DatabaseUrlsTest < Minitest::Test
   private
     def snapshot
       inventory = @admin.exec("SELECT datname, oid, datallowconn FROM pg_database ORDER BY datname").values
-      records = [@scratch, database("development"), database("development", nil), database("test")].intersection(names).to_h do |name|
-        [name, connection(name) { |db| db.exec("SELECT token FROM resources").values }]
+      records = [ @scratch, database("development"), database("development", nil), database("test") ].intersection(names).to_h do |name|
+        [ name, connection(name) { |db| db.exec("SELECT token FROM resources").values } ]
       end
-      [inventory, records]
+      [ inventory, records ]
     end
 
     def reject(pattern, *args, env: @env, **options)

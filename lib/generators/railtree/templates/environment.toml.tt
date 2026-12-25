@@ -3,5 +3,5 @@ name = "<%= app_name %>"
 
 [setup]
 script = '''
-bin/worktree --skip-server
+bin/worktree setup
 '''

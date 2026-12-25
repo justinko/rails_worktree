@@ -8,5 +8,5 @@ system("bundle", "check", out: File::NULL, err: File::NULL) ||
   system("bundle", "install", out: :err, exception: true)
 
 require "bundler/setup"
-require "railtree/setup"
-Railtree::Setup.new(APP_ROOT).run(ARGV)
+require "railtree/cli"
+Railtree::CLI.new(APP_ROOT).run(ARGV)

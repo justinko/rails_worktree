@@ -10,12 +10,13 @@ end
 require_relative "git_worktree"
 require_relative "portless"
 require_relative "config"
+require_relative "state_store"
 require_relative "database_urls"
 
 module Railtree
   class << self
     def config
-      @config ||= if File.file?(Rails.root.join(Config::FILE))
+      @config ||= if Config.configured?(Rails.root)
         override = ENV["RAILTREE_DATABASE_STRATEGY"] if ENV["RAILTREE_SETUP"] && ENV["RAILTREE_SETUP"] == identity
         Config.load(Rails.root.to_s, strategy: override)
       else
@@ -36,6 +37,10 @@ module Railtree
       end
     end
 
+    def linked?
+      !current.nil?
+    end
+
     def identity
       current&.identity
     end
@@ -44,9 +49,33 @@ module Railtree
       config.database(environment, role, identity: (identity if ISOLATED_ENVIRONMENTS.include?(environment.to_s)))
     end
 
-    # Appends the worktree identity to cookie names in linked development checkouts.
+    # Appends the worktree identity to cookie names in linked development checkouts,
+    # preserving Symbol vs String type.
     def suffixed(name)
-      Rails.env.development? && current ? "#{name}_#{identity}" : name
+      return name unless Rails.env.development? && current
+
+      value = "#{name}_#{identity}"
+      name.is_a?(Symbol) ? value.to_sym : value
+    end
+
+    # Appends the worktree identity in linked development and test checkouts for
+    # external resources such as Redis keys, caches, and job queues.
+    def namespace(key, separator: "_")
+      return key unless current
+
+      value = "#{key}#{separator}#{identity}"
+      key.is_a?(Symbol) ? value.to_sym : value
+    end
+
+    # Deterministic port for this checkout (or a named secondary service such as :vite).
+    # Safe to call before Rails boots when requiring railtree/core or railtree/server.
+    def port(service = nil, root: nil)
+      if root.nil? && defined?(Rails) && Rails.respond_to?(:root) && Rails.root
+        config.port(current || GitWorktree.new(Rails.root.to_s), service:)
+      else
+        dir = root || Dir.pwd
+        Config.load(dir).port(GitWorktree.new(dir), service:)
+      end
     end
 
     def service_name

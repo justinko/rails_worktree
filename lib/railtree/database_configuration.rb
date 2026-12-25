@@ -1,13 +1,6 @@
 require "active_record/database_configurations"
 
 module Railtree
-  # Rails resolves the raw YAML to define named tasks before application boot.
-  module DatabaseTaskConfiguration
-    def load_database_yaml
-      super.tap { |raw| DatabaseConfiguration.resolve(raw) }
-    end
-  end
-
   # Extend only this application's configuration in a linked checkout. Rails
   # reads it for both normal boot and database tasks. Leave the YAML untouched.
   module DatabaseConfiguration
@@ -16,6 +9,10 @@ module Railtree
       ActiveRecord::DatabaseConfigurations.new(raw)
     rescue URI::Error
       raise Error, "Invalid database URL. Check the connection settings.", cause: nil
+    end
+
+    def load_database_yaml
+      super.tap { |raw| DatabaseConfiguration.resolve(raw) }
     end
 
     def database_configuration
@@ -56,12 +53,12 @@ module Railtree
           end
           # Writers and replicas may intentionally name the same source.
           adapter = db["adapter"] == "trilogy" ? "mysql2" : db["adapter"]
-          original, owner = targets[[adapter, target]] ||= [ source, "#{env}.#{role}" ]
+          original, owner = targets[[ adapter, target ]] ||= [ source, "#{env}.#{role}" ]
           if original != source
             raise Error, "#{owner} and #{env}.#{role} map different databases to the same worktree name. Rename one in database.yml."
           end
           db["database"] = target
-          expected[[env, role]] = db
+          expected[[ env, role ]] = db
         end
       end
 
@@ -71,9 +68,9 @@ module Railtree
       resolved = DatabaseConfiguration.resolve(settings)
       resolved.configs_for(include_hidden: true).each do |db|
         next unless ISOLATED_ENVIRONMENTS.include?(db.env_name)
-        target = expected[[db.env_name, db.name]]
+        target = expected[[ db.env_name, db.name ]]
         unless target && target["database"] == db.database && target["adapter"] == db.adapter
-          raise Error, "Worktree database must be #{target&.fetch("database") || 'explicitly configured'} for #{db.env_name}.#{db.name}. Check connection URLs."
+          raise Error, "Worktree database must be #{target&.fetch("database") || "explicitly configured"} for #{db.env_name}.#{db.name}. Check connection URLs."
         end
         if target["replica"] && !db.replica?
           raise Error, "Connection URL disables replica protection for #{db.env_name}.#{db.name}."
@@ -89,11 +86,11 @@ module Railtree
       def isolated_name(db, env, role)
         name = db.fetch("database")
         if @config.prune? && db["adapter"] != "postgresql"
-          raise Error, "Worktree cleanup supports PostgreSQL only. Disable prune in config/worktree.yml."
+          raise Error, "Worktree cleanup supports PostgreSQL only. Disable database.prune in #{Config::FILE}."
         end
         if db["database_tasks"] == false && !db["replica"]
           return name if @config.external_databases.include?(role)
-          raise Error, "Confirm unmanaged #{env}.#{role} in external_databases before sharing it across worktrees."
+          raise Error, "Confirm unmanaged #{env}.#{role} in database.external before sharing it across worktrees."
         end
 
         case db["adapter"]
@@ -109,6 +106,10 @@ module Railtree
             name
           elsif name == prefix || name.start_with?("#{prefix}_")
             name.sub(prefix, standard)
+          elsif name.end_with?("_#{env}")
+            # Insert the worktree identity before the trailing _development/_test suffix
+            # instead of duplicating it.
+            "#{name.delete_suffix("_#{env}")}_#{identity}_#{env}"
           else
             "#{name}_#{identity}_#{env}"
           end
@@ -119,7 +120,7 @@ module Railtree
           end
           isolated
         else
-          raise Error, "Unsupported adapter for #{env}.#{role}. Set database: false in config/worktree.yml to manage isolation yourself."
+          raise Error, "Unsupported adapter for #{env}.#{role}. Set database: false in #{Config::FILE} to manage isolation yourself."
         end
       end
 

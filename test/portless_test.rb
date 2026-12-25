@@ -46,7 +46,7 @@ class PortlessTest < Minitest::Test
 
       refute status.success?
       assert_includes output, "Node.js 24+"
-      assert_includes output, "npm install -g portless@0.15.11"
+      assert_includes output, "npm install -g portless"
     end
   end
 

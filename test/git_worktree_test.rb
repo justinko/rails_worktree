@@ -11,10 +11,57 @@ class GitWorktreeTest < Minitest::Test
     assert_equal "app", GitWorktree.new(@directory).service_name("app")
   end
 
+  def test_linked_worktree_detection_does_not_spawn_git
+    [ @main, @linked, @directory ].each do |path|
+      worktree = GitWorktree.new(path)
+      def worktree.git_output(*)
+        raise "unexpected git subprocess"
+      end
+
+      assert_equal path == @linked, worktree.linked?
+      assert_equal File.join(@main, ".git"), worktree.common_dir unless path == @directory
+    end
+  end
+
+  def test_relative_gitdir_and_commondir_resolve_in_pure_ruby
+    custom = File.join(@directory, "relative-wt")
+    git_storage = File.join(@main, ".git/worktrees/relative-wt")
+    FileUtils.mkdir_p([ custom, git_storage ])
+    File.write(File.join(git_storage, "commondir"), "../..\n")
+    File.write(File.join(custom, ".git"), "gitdir: ../main/.git/worktrees/relative-wt\n")
+
+    worktree = GitWorktree.new(custom)
+    assert worktree.linked?
+    assert_equal File.realpath(git_storage), worktree.git_dir
+    assert_equal File.realpath(File.join(@main, ".git")), worktree.common_dir
+  end
+
+  def test_missing_or_invalid_commondir_cannot_make_a_linked_checkout_standalone
+    path = GitWorktree.new(@linked).git_path("commondir")
+    File.unlink(path)
+    assert_raises(Railtree::Error) { GitWorktree.new(@linked).linked? }
+    [ "", ".", "missing", @directory ].each do |value|
+      File.write(path, value)
+      assert_raises(Railtree::Error) { GitWorktree.new(@linked).linked? }
+    end
+  end
+
+  def test_submodule_dot_git_file_without_commondir_is_not_a_linked_worktree
+    sub = File.join(@directory, "submodule")
+    mod_dir = File.join(@main, ".git/modules/submodule")
+    FileUtils.mkdir_p(File.dirname(mod_dir))
+    git(@main, "init", "--quiet", "--separate-git-dir", mod_dir, sub)
+
+    worktree = GitWorktree.new(sub)
+    refute worktree.linked?
+    assert_equal File.realpath(mod_dir), worktree.git_dir
+    assert_equal File.realpath(mod_dir), worktree.common_dir
+  end
+
   def test_linked_worktrees_have_bounded_identities_independent_of_their_branch
     worktree = GitWorktree.new(@linked)
     assert worktree.linked?
-    assert_match(/\A[a-z0-9_]{1,12}_[a-f0-9]{8}\z/, worktree.identity)
+    assert_match(/\A[a-z0-9_]{1,8}_[a-f0-9]{8}\z/, worktree.identity)
     name = worktree.service_name("app")
     assert_equal "#{worktree.identity.tr("_", "-")}.app", name
 
@@ -39,13 +86,13 @@ class GitWorktreeTest < Minitest::Test
     git(@main, "worktree", "add", "--quiet", "--detach", path)
     worktree = GitWorktree.new(path)
 
-    assert_match(/\A[a-z0-9_]+\z/, worktree.identity)
-    assert_operator "codetryout_#{worktree.identity}_development_123456".bytesize, :<, 63
+    assert_match(/\A[a-z0-9_]{1,8}_[a-f0-9]{8}\z/, worktree.identity)
+    assert_operator "bookmarket_#{worktree.identity}_development_123456".bytesize, :<, 63
     assert_match(/\A[a-z0-9-]+\.app\z/, worktree.service_name("app"))
   end
 
   def test_truncated_identities_have_no_leading_or_trailing_separators
-    %w[worktree-db-child abcdefghijk-feature].each do |name|
+    %w[worktree-db-child abcdefg-feature].each do |name|
       path = File.join(@directory, name)
       FileUtils.mkdir_p(path)
 
@@ -96,9 +143,9 @@ class GitWorktreeTest < Minitest::Test
   end
 
   def test_service_names_replace_underscores_for_hostnames
-    config = Railtree::Config.new(@main, "name" => "code_tryout")
-    assert_equal "code-tryout", config.service_name(GitWorktree.new(@main))
-    assert_equal "code_tryout_development", config.database("development")
+    config = Railtree::Config.new(@main, "name" => "book_market")
+    assert_equal "book-market", config.service_name(GitWorktree.new(@main))
+    assert_equal "book_market_development", config.database("development")
   end
 
   def test_nested_rails_app_uses_checkout_identity_and_links_the_corresponding_main_app

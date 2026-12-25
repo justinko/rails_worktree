@@ -21,33 +21,33 @@ class InstallGeneratorTest < Minitest::Test
     before = Dir.glob(file("**/*"), File::FNM_DOTMATCH).select { |path| File.file?(path) }
     generate
     after = Dir.glob(file("**/*"), File::FNM_DOTMATCH).select { |path| File.file?(path) }
-    assert_equal [ file("bin/worktree"), file("config/worktree.yml") ], (after - before).sort
+    assert_equal [ file("bin/worktree"), file("config/railtree.yml") ], (after - before).sort
     assert_equal "foreman start", File.read(file("bin/dev"))
     assert_equal "/log/*\n", File.read(file(".gitignore"))
     refute_includes File.read(file(".claude/settings.json")), "hooks"
-    refute YAML.safe_load_file(file("config/worktree.yml")).key?("portless")
-    refute YAML.safe_load_file(file("config/worktree.yml")).key?("database_strategy")
+    settings = YAML.safe_load_file(file("config/railtree.yml"))
+    refute settings.key?("server")
+    refute settings.key?("database")
     File.write(file("bin/worktree"), "custom setup")
-    File.write(file("config/worktree.yml"), "name: saved")
+    File.write(file("config/railtree.yml"), "name: saved")
     generate("--force")
     assert_equal "custom setup", File.read(file("bin/worktree"))
-    assert_equal "name: saved", File.read(file("config/worktree.yml"))
+    assert_equal "name: saved", File.read(file("config/railtree.yml"))
   end
 
   def test_seeded_installs_without_enabling_pruning_or_an_extra_seed_pass
     generate("--database-strategy=seeded")
-    settings = YAML.safe_load_file(file("config/worktree.yml"))
-    assert_equal "seeded", settings.fetch("database_strategy")
-    refute settings.key?("prune")
-    refute settings.key?("seed")
+    settings = YAML.safe_load_file(file("config/railtree.yml"))
+    assert_equal "seeded", settings.dig("database", "strategy")
+    refute settings.dig("database", "prune")
+    refute settings.dig("setup", "seed")
   end
 
   def test_clone_opts_into_primary_without_pruning
     generate("--database-strategy=clone")
-    settings = YAML.safe_load_file(file("config/worktree.yml"))
-    assert_equal "clone", settings.fetch("database_strategy")
-    refute settings.key?("prune")
-    refute settings.key?("database")
+    settings = YAML.safe_load_file(file("config/railtree.yml"))
+    assert_equal "clone", settings.dig("database", "strategy")
+    refute settings.dig("database", "prune")
   end
 
   def test_clone_hint_uses_the_managed_local_primary_without_connecting
@@ -66,17 +66,17 @@ class InstallGeneratorTest < Minitest::Test
     ActiveRecord::Base.configurations = original
   end
 
-  def test_clone_hint_respects_existing_worktree_settings
+  def test_clone_hint_respects_existing_railtree_settings
     original = ActiveRecord::Base.configurations
     ActiveRecord::Base.configurations = {
       "development" => { "adapter" => "postgresql", "database" => "my_app_development", "host" => "localhost" }
     }
     FileUtils.mkdir_p(file("config"))
-    [ "database: false", "setup_command: [bin/custom]", "database_strategy: seeded" ].each do |setting|
+    [ "database: false", "setup:\n  command: [bin/custom]", "database:\n  strategy: seeded" ].each do |setting|
       saved = "name: my_app\n#{setting}\n"
-      File.write(file("config/worktree.yml"), saved)
+      File.write(file("config/railtree.yml"), saved)
       refute_includes generate.first, "PostgreSQL detected"
-      assert_equal saved, File.read(file("config/worktree.yml"))
+      assert_equal saved, File.read(file("config/railtree.yml"))
     end
   ensure
     ActiveRecord::Base.configurations = original
@@ -85,32 +85,33 @@ class InstallGeneratorTest < Minitest::Test
   def test_writes_setup_for_orca_claude_and_codex
     generate("--orca", "--claude", "--codex", "--portless")
 
-    assert_equal "my_app", YAML.safe_load_file(file("config/worktree.yml")).fetch("name")
+    settings = YAML.safe_load_file(file("config/railtree.yml"))
+    assert_equal "my_app", settings.fetch("name")
     assert File.executable?(file("bin/worktree"))
     refute File.exist?(file("bin/dev"))
-    assert YAML.safe_load_file(file("config/worktree.yml")).fetch("portless")
-    assert_includes File.read(file("bin/worktree")), 'require "railtree/setup"'
-    assert_includes File.read(file("bin/worktree")), "Railtree::Setup.new"
-    assert_includes File.read(file("orca.yaml")), "bin/worktree --skip-server"
+    assert_equal true, settings.dig("server", "portless")
+    assert_includes File.read(file("bin/worktree")), 'require "railtree/cli"'
+    assert_includes File.read(file("bin/worktree")), "Railtree::CLI.new"
+    assert_includes File.read(file("orca.yaml")), "bin/worktree setup"
     refute_includes File.read(file("orca.yaml")), "archive"
-    refute YAML.safe_load_file(file("config/worktree.yml")).key?("prune")
-    assert_includes File.read(file(".codex/environments/environment.toml")), "bin/worktree --skip-server"
+    refute settings.dig("database", "prune")
+    assert_includes File.read(file(".codex/environments/environment.toml")), "bin/worktree setup"
     assert_includes File.read(file(".worktreeinclude")), "config/master.key"
     assert_includes File.read(file(".gitignore")), "/.claude/worktrees/"
 
-    settings = JSON.parse(File.read(file(".claude/settings.json")))
-    assert_equal [ "x" ], settings.dig("permissions", "deny")
-    hook = settings.dig("hooks", "SessionStart", 0)
+    claude = JSON.parse(File.read(file(".claude/settings.json")))
+    assert_equal [ "x" ], claude.dig("permissions", "deny")
+    hook = claude.dig("hooks", "SessionStart", 0)
     assert_equal "startup", hook.fetch("matcher")
-    assert_includes hook.dig("hooks", 0, "command"), "--agent-hook"
+    assert_includes hook.dig("hooks", 0, "command"), '"hook"'
   end
 
   def test_prune_enables_setup_and_archive_without_changing_the_wrapper
     generate("--prune", "--orca")
-    assert_equal true, YAML.safe_load_file(file("config/worktree.yml")).fetch("prune")
+    assert_equal true, YAML.safe_load_file(file("config/railtree.yml")).dig("database", "prune")
     orca = YAML.safe_load_file(file("orca.yaml"))
     assert_equal "wait-for-setup", orca["setupAgentStartupPolicy"]
-    assert_equal "#!/usr/bin/env bash\nbin/worktree --skip-server\n", orca.dig("scripts", "setup")
+    assert_equal "#!/usr/bin/env bash\nbin/worktree setup\n", orca.dig("scripts", "setup")
     assert_equal "#!/usr/bin/env bash\nbin/worktree archive\n", orca.dig("scripts", "archive")
     refute_includes File.read(file("bin/worktree")), "archive"
     refute File.exist?(file("bin/setup"))
@@ -128,7 +129,7 @@ class InstallGeneratorTest < Minitest::Test
   def test_app_name_option
     generate("--app-name", "kur", "--codex")
 
-    assert_equal "kur", YAML.safe_load_file(file("config/worktree.yml")).fetch("name")
+    assert_equal "kur", YAML.safe_load_file(file("config/railtree.yml")).fetch("name")
     assert_includes File.read(file(".codex/environments/environment.toml")), 'name = "kur"'
   end
 
@@ -145,7 +146,7 @@ class InstallGeneratorTest < Minitest::Test
       io.read
     end
 
-    assert_includes output, "ran --agent-hook"
+    assert_includes output, "ran hook"
   end
 
   private

@@ -64,7 +64,7 @@ Dir.mktmpdir("railtree-package") do |dir|
       run "git", "worktree", "add", "-q", "--detach", "../linked"
     end
     Dir.chdir("linked") do
-      run "bin/worktree", "--skip-server"
+      run "bin/worktree", "setup"
       %w[development test].each do |env|
         abort "Missing isolated #{env} database" unless File.file?("storage/#{env}.sqlite3") && !File.exist?("../sample/storage/#{env}.sqlite3")
       end
