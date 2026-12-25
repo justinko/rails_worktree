@@ -57,14 +57,27 @@ module Railtree
     def link_file(relative_path)
       return false unless linked?
 
+      parts = Pathname(relative_path).each_filename.to_a
+      if Pathname(relative_path).absolute? || parts.empty? || (parts & %w[. .. .git]).any? ||
+          %w[storage tmp log].include?(parts.first) || relative_path.match?(/\.sqlite3?(?:-wal|-shm)?\z/i)
+        raise Error, "Only link app-relative configuration files. Keep writable data in this checkout."
+      end
       destination = File.join(app_root, relative_path)
+      Pathname(destination).parent.ascend do |parent|
+        break if parent.to_s == app_root
+        raise Error, "Cannot link through a symlink: #{relative_path}" if parent.symlink?
+      end
       return false if File.exist?(destination) || File.symlink?(destination)
 
       main = main_root
       return false unless main
 
-      source = File.join(main, app_root.delete_prefix(root), relative_path)
+      main_app = File.join(main, app_root.delete_prefix(root)).delete_suffix("/")
+      source = File.join(main_app, relative_path)
       return false unless File.file?(source)
+      unless File.realpath(source).start_with?("#{main_app}/")
+        raise Error, "Link source must be inside the main application"
+      end
 
       FileUtils.mkdir_p(File.dirname(destination))
       File.symlink(source, destination)

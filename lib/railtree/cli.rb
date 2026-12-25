@@ -13,6 +13,7 @@ module Railtree
         setup [--strategy=S] [--reset]              Set up checkout without starting server
         server                                      Start server without running setup
         reset [--strategy=S]                        Discard checkout databases and rebuild
+        adopt IDENTITY                          accept reviewed databases from an earlier checkout
         prune [--dry-run]                           Remove registered orphan PostgreSQL databases
         archive                                     Remove this linked checkout's databases
         template status|refresh|remove              Inspect, rebuild, or clear seeded templates
@@ -67,6 +68,9 @@ module Railtree
       when "server"
         no_extra_args!(args, "server")
         setup.server
+      when "adopt"
+        raise Error, "Usage: bin/worktree adopt IDENTITY" unless args.size == 1
+        setup.adopt(args.first)
       when "prune"
         options = parse_prune_options!(args)
         setup.prune(dry_run: options[:dry_run])

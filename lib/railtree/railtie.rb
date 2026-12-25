@@ -1,4 +1,5 @@
 require "rails/railtie"
+require_relative "registry"
 
 module Railtree
   class Railtie < Rails::Railtie
@@ -7,7 +8,28 @@ module Railtree
     config.railtree.mailer_urls = true
     config.railtree.session_cookie = true
 
+    def self.verify_checkout!
+      return unless defined?(ActiveRecord::Railtie)
+      return unless Railtree.current
+      unless Config.configured?(Rails.root)
+        if File.exist?(Registry.configuration_marker(Railtree.current))
+          raise Error, "Restore #{Config::FILE} before booting this previously configured checkout"
+        end
+        return
+      end
+      return unless Railtree.config.database?
+
+      registry = Registry.new(Railtree.current, Railtree.config)
+      begin
+        registry.claim!(inspect_only: DatabaseUrls.current || ENV["RAILTREE_INSPECT"] == "1")
+      rescue Registry::Replacement
+        raise unless Rails.env.development? && Railtree.config.prune? &&
+          ENV.delete("RAILTREE_RECLAIM") == Railtree.identity && registry.registered_server?
+      end
+    end
+
     config.before_initialize do |app|
+      Railtree::Railtie.verify_checkout!
       options = app.config.railtree
 
       next unless Rails.env.development? && Config.configured?(Rails.root)
@@ -29,6 +51,7 @@ module Railtree
       end
       next unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && defined?(ActiveRecord::Railtie)
       next unless ENV.keys.any? { |key| key.end_with?("DATABASE_URL") }
+
       next unless Config.configured?(application.config.root) && Railtree.current && Railtree.config.database?
 
       # Base first resolves an empty configuration, before Rails supplies
@@ -64,6 +87,7 @@ module Railtree
 
     rake_tasks do
       DatabaseUrls.require_isolation!
+      Railtree::Railtie.verify_checkout!
 
       namespace :railtree do
         task setup: "db:load_config" do

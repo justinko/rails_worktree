@@ -378,7 +378,7 @@ class PostgreSQLTest < Minitest::Test
     assert_empty @registry.run("prune")
   end
 
-  def test_reused_path_reproduces_duplicate_table_and_prepares_uuid_schema
+  def test_reused_path_blocks_direct_migrations_and_prepares_uuid_schema
     migration("20240101000001", "bigint")
     run_ok(@linked, "setup")
     primary = database("development")
@@ -390,7 +390,7 @@ class PostgreSQLTest < Minitest::Test
 
     output, status = run_app(@linked, "db:prepare", script: "bin/rails")
     refute status.success?
-    assert_includes output, "PG::DuplicateTable"
+    assert_includes output, "Previous checkout"
     assert_equal "bigint", key_type(primary)
 
     run_ok(@linked, "setup")

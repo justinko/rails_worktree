@@ -20,6 +20,26 @@ module Railtree
       @store = StateStore.new(tree, config)
     end
 
+    # A claim records checkout continuity. It never grants permission to drop a
+    # database. Only a verified PostgreSQL registration can do that.
+    def self.configuration_marker(tree)
+      relative = tree.app_root.delete_prefix(tree.root)
+      tree.git_path("railtree/configured/#{Digest::SHA256.hexdigest(relative)}")
+    end
+
+    def claim!(adopt: nil, inspect_only: false)
+      return unless @tree.linked? && @config.database?
+      return check_claim(read, inspect_only: true) if inspect_only
+
+      locked { |entries| check_claim(entries, adopt:) }
+    end
+
+    class Replacement < Error; end
+
+    def registered_server?
+      read.dig(@root, "server")
+    end
+
     def protect_primary_clone(server)
       locked do |entries|
         _, live = inventory(register: true)
@@ -32,6 +52,8 @@ module Railtree
           entry["primary_clone"] = true
           save(entries)
         end
+        claim = @store.read_json(claim_path(@root), invalid_message: "Invalid checkout claim")
+        @store.write_json(claim_path(@root), claim.merge("primary_clone" => true)) if claim
         unless checkout["primary_clone"]
           write_checkout_state(@tree, checkout.fetch("instance"), primary_clone: true)
         end
@@ -138,6 +160,7 @@ module Railtree
             next
           end
 
+          FileUtils.rm_f(claim_path(path))
           if path == @root && action == "prepare"
             entries[path] = live.fetch(path)
           else
@@ -150,11 +173,54 @@ module Railtree
     end
 
     private
+      def check_claim(entries, adopt: nil, inspect_only: false)
+        state_path = @store.checkout_state_path
+        state = read_checkout_state(state_path, @root) unless @store.missing?(state_path)
+        claim = @store.read_json(claim_path(@root), invalid_message: "Invalid checkout claim")
+        entry = entries[@root]
+        if claim && !(claim.is_a?(Hash) && valid_uuid?(claim["instance"]) && claim["path"] == @root)
+          raise Error, "Invalid checkout claim or worktree identity collision"
+        end
+        if entries.any? { |path, item| path != @root && item["identity"] == @tree.identity }
+          raise Error, "Another checkout has the same worktree identity"
+        end
+        if adopt
+          unless adopt == @tree.identity && (claim || entry) && !entry&.key?("server") &&
+              @store.missing?(@store.setup_marker_path)
+            raise Error, "Cannot adopt this checkout. Check its identity and existing database registration."
+          end
+        elsif [entry, claim].compact.any? { |owner| owner["instance"] != state&.fetch("instance") }
+          raise Replacement, "Previous checkout owns these databases. Run bin/worktree setup for verified cleanup " \
+            "or review the databases before bin/worktree adopt #{@tree.identity}."
+        end
+        return !!(claim || entry) if inspect_only
+
+        instance = state ? state.fetch("instance") : SecureRandom.uuid
+        copied = [state, claim, entry].compact.any? { |record| Registry.primary_clone?(record) }
+        write_checkout_state(@tree, instance, primary_clone: copied) if adopt || !state
+        if adopt && entry
+          entries[@root] = entry.merge("instance" => instance, "primary_clone" => copied)
+          save(entries)
+        end
+        unless claim && !adopt
+          @store.write_json(claim_path(@root), { "instance" => instance, "path" => @root, "primary_clone" => copied })
+        end
+        marker = self.class.configuration_marker(@tree)
+        @store.touch(marker) if @store.missing?(marker)
+        true
+      end
+
+      def claim_path(path)
+        File.join(@store.shared_dir, "claims", "#{GitWorktree.identity_for(path)}.json")
+      end
+
       # Only after verified removal. Clear checkout state first so a retry can
       # recognize a still-protected registration after an interruption.
       def clear_clone_protection(entries, entry)
         return unless Registry.primary_clone?(entry)
 
+        claim = @store.read_json(claim_path(@root), invalid_message: "Invalid checkout claim")
+        @store.write_json(claim_path(@root), claim.merge("primary_clone" => false)) if claim
         write_checkout_state(@tree, entry.fetch("instance"), primary_clone: false)
         if entries.key?(@root)
           entry["primary_clone"] = false

@@ -318,6 +318,38 @@ class SetupTest < Minitest::Test
     refute File.exist?(File.join(@linked, "calls"))
   end
 
+  def test_rejects_unsafe_environments_before_any_application_command
+    prepare(@linked)
+    prepare(@main)
+    %w[production staging].each do |env|
+      %w[setup up server reset].each do |command|
+        _, status = run_script(@linked, "worktree", command, variables: { "RAILS_ENV" => env })
+        refute status.success?
+      end
+    end
+    refute run_script(@main, "worktree", "setup", "--reset").last.success?
+    refute run_script(@linked, "worktree", "up", "--reset", variables: { "RAILS_ENV" => "test" }).last.success?
+    assert_empty calls(@linked)
+    assert_empty calls(@main)
+  end
+
+  def test_non_pruning_replacement_needs_explicit_adoption
+    prepare(@linked)
+    assert run_script(@linked, "worktree", "setup").last.success?
+    git(@main, "worktree", "remove", "--force", @linked)
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    prepare(@linked)
+    %w[setup server reset hook].each do |command|
+      output, status = run_script(@linked, "worktree", command)
+      refute status.success?, output
+      assert_includes output, "Previous checkout"
+    end
+    assert_empty calls(@linked)
+    refute run_script(@linked, "worktree", "adopt", "wrong").last.success?
+    assert run_script(@linked, "worktree", "adopt", Railtree::GitWorktree.new(@linked).identity).last.success?
+    assert run_script(@linked, "worktree", "setup").last.success?
+  end
+
   private
     def prepare(path, settings = {})
       %w[bin config].each { |directory| FileUtils.mkdir_p(File.join(path, directory)) }

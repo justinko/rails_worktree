@@ -1,6 +1,7 @@
 require "fileutils"
 require "securerandom"
 require_relative "server"
+require_relative "registry"
 
 module Railtree
   # Prepares a checkout for development (invoked by Railtree::CLI / bin/worktree).
@@ -23,11 +24,24 @@ module Railtree
       run_setup(reset:, strategy:, agent_hook:, start_server: false)
     end
 
+    def adopt(identity)
+      DatabaseUrls.require_isolation!
+      @config = Config.load(root)
+      @worktree = GitWorktree.new(root)
+      raise Error, "Adoption requires a linked development database" unless linked_development? && config.database?
+      store.with_lock(store.setup_lock_path, "Cannot lock checkout") do
+        Registry.new(worktree, config).claim!(adopt: identity)
+      end
+      puts "Adopted #{identity}. Run bin/worktree setup."
+    end
+
     def server
+      raise Error, "The server requires development" unless development?
       DatabaseUrls.require_isolation!
       Dir.chdir(root) do
         @config = Config.load(root)
         @worktree = GitWorktree.new(root)
+        Registry.new(worktree, config).claim!
         start_server_process
       end
     end
@@ -106,9 +120,12 @@ module Railtree
     private
       def run_setup(reset:, strategy:, agent_hook: false, start_server: false)
         DatabaseUrls.require_isolation!
+        raise Error, "Setup requires development or test" unless ISOLATED_ENVIRONMENTS.include?(rails_env)
+        raise Error, "The server requires development" if start_server && !development?
         Dir.chdir(root) do
           @config = Config.load(root, strategy:)
           @worktree = GitWorktree.new(root)
+          raise Error, "Reset requires a linked development checkout" if reset && !linked_development?
           if strategy
             raise Error, "Database strategies require a linked development checkout" unless linked_development?
             raise Error, "Database strategies require managed setup" if config.setup_command || !config.database?
@@ -125,6 +142,14 @@ module Railtree
           with_checkout_lock(nil) do
             return if agent_hook && !needs_agent_setup?
             link_files if development?
+            registry = Registry.new(worktree, config)
+            begin
+              registry.claim!
+            rescue Registry::Replacement
+              raise unless linked_development? && config.prune? && registry.registered_server?
+              cleanup("prepare")
+              registry.claim!
+            end
             prepare(reset:)
           end
           report(summary)
@@ -204,7 +229,10 @@ module Railtree
 
         runner = 'require "railtree/databases"; begin; Railtree::Databases.run(ARGV.fetch(0), dry_run: ARGV[1] == "true"); rescue Railtree::Error => error; abort error.message; end'
         out = dry_run ? :out : :err
-        success = system({ "RAILS_ENV" => "development" }, "bin/rails", "runner", runner, action, dry_run.to_s, out:)
+        variables = { "RAILS_ENV" => "development" }
+        variables["RAILTREE_RECLAIM"] = worktree.identity if action == "prepare" && targets.include?(worktree.root)
+        variables["RAILTREE_INSPECT"] = "1" if dry_run
+        success = system(variables, "bin/rails", "runner", runner, action, dry_run.to_s, out:)
         if action == "prepare"
           # A failed boot can be tolerated only if this instance owns its registration.
           if registry.run(action).include?(worktree.root)

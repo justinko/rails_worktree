@@ -93,6 +93,14 @@ class RailtieTest < Minitest::Test
     end
   end
 
+  def test_previously_configured_linked_checkout_refuses_a_missing_configuration
+    boot(@linked)
+    File.unlink(File.join(@linked, Railtree::Config::FILE))
+    output, status = boot_process(@linked, "RAILS_ENV" => "test")
+    refute status.success?
+    assert_includes output, "Restore config/railtree.yml"
+  end
+
   def test_boots_without_a_config_file_so_the_generator_can_run
     File.delete(File.join(@main, "config/railtree.yml"))
     output, status = boot_process(@main, {})
