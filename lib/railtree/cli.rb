@@ -209,6 +209,7 @@ module Railtree
         @stdout.puts "Identity: #{data["identity"]}" if data["identity"]
         @stdout.puts "URL: #{data["url"]}"
         @stdout.puts "Port: #{data["port"]}" if data["port"]
+        data["services"].each { |name, port| @stdout.puts "#{name} port: #{port}" }
         if data["database"].is_a?(Hash)
           db = data["database"]
           @stdout.puts "Database strategy: #{db["strategy"]}"

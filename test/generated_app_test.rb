@@ -43,7 +43,7 @@ class GeneratedAppTest < Minitest::Test
         ActiveRecord::Base.connection.current_database])
     RUBY
     port, route_port, database = JSON.parse(output.lines.last)
-    assert_includes setup, "App URL: http://localhost:#{port}"
+    assert_includes setup, "App URL: http://#{Railtree::GitWorktree.new(@linked).service_name("main")}.localhost:#{port}"
     assert_equal port.to_i, route_port
     identity = Railtree::GitWorktree.new(@linked).identity
     assert_equal "main_#{identity}_development", database
@@ -170,7 +170,7 @@ class GeneratedAppTest < Minitest::Test
 
     def prepare
       output = run_ok(@linked, "bin/worktree", "setup")
-      assert_match %r{App URL: http://localhost:\d+}, output
+      assert_match %r{App URL: http://[a-z0-9-]+\.main\.localhost:\d+}, output
       assert_empty run_ok(@linked, "bin/worktree", "hook")
       output
     end

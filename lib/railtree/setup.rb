@@ -99,6 +99,7 @@ module Railtree
           "service_name" => config.service_name(worktree),
           "port" => (config.portless? ? nil : config.port(worktree)),
           "url" => config.url(worktree),
+          "services" => config.service_ports(worktree),
           "setup_completed" => (store ? File.exist?(store.setup_marker_path) : nil),
           "database" => if config.database?
             {

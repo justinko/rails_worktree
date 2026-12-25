@@ -14,7 +14,7 @@ module Railtree
     CLONE_ON_BUSY = %w[fail dump].freeze
 
     TOP_LEVEL_KEYS = %w[name server setup database].freeze
-    SERVER_KEYS = %w[portless port_range command].freeze
+    SERVER_KEYS = %w[portless port_range command hostname services].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes].freeze
     DATABASE_KEYS = %w[strategy prune external clone seeded].freeze
     CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
@@ -24,7 +24,7 @@ module Railtree
     DEFAULT_CACHE_SIZE = 3
     MAX_CACHE_SIZE = 10
 
-    attr_reader :root, :name, :port_range, :server_command
+    attr_reader :root, :name, :port_range, :server_command, :hostname, :services
     attr_reader :setup_command, :link_files, :notes
     attr_reader :database_strategy, :external_databases
     attr_reader :clone_roles, :clone_on_busy
@@ -109,7 +109,14 @@ module Railtree
     end
 
     def url(worktree)
-      portless? ? Portless.url(service_name(worktree)) : "http://localhost:#{port(worktree)}"
+      return Portless.url(service_name(worktree)) if portless?
+
+      host = hostname == "worktree" && worktree.linked? ? "#{service_name(worktree)}.localhost" : "localhost"
+      "http://#{host}:#{port(worktree)}"
+    end
+
+    def service_ports(worktree)
+      services.to_h { |service| [service, port(worktree, service:)] }
     end
 
     # Database name for an environment and role, isolated by worktree identity when given one.
@@ -142,6 +149,18 @@ module Railtree
         server = raw.nil? ? {} : raw
         check_keys!(server, SERVER_KEYS, "server")
         @portless = validate_boolean!(server.fetch("portless", false), "server.portless")
+        @hostname = server.fetch("hostname", "localhost")
+        unless %w[localhost worktree].include?(hostname)
+          raise Error, "server.hostname must be localhost or worktree"
+        end
+        if hostname == "worktree" && (name.length > 63 || name.end_with?("_"))
+          raise Error, "Use a DNS-compatible app name of at most 63 characters for worktree hostnames"
+        end
+        @services = server.fetch("services", [])
+        unless services.is_a?(Array) && services.all? { |service| service.is_a?(String) && service.match?(/\A[a-z][a-z0-9_-]*\z/) } &&
+            services.map { |service| service.tr("-", "_") }.uniq.size == services.size
+          raise Error, "server.services must list distinct lowercase service names"
+        end
         @server_command = server["command"]
         validate_command!(@server_command, "server.command")
 

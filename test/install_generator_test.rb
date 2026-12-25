@@ -26,7 +26,7 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal "/log/*\n", File.read(file(".gitignore"))
     refute_includes File.read(file(".claude/settings.json")), "hooks"
     settings = YAML.safe_load_file(file("config/railtree.yml"))
-    refute settings.key?("server")
+    assert_equal "worktree", settings.dig("server", "hostname")
     refute settings.key?("database")
     File.write(file("bin/worktree"), "custom setup")
     File.write(file("config/railtree.yml"), "name: saved")

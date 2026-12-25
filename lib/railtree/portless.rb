@@ -16,8 +16,8 @@ module Railtree
       raise Error, INSTALLATION
     end
 
-    def self.run(name, *command)
-      exec "portless", name, *command
+    def self.run(name, *command, environment: {})
+      exec environment, "portless", name, *command
     rescue Errno::ENOENT
       raise Error, INSTALLATION
     end

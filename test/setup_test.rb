@@ -1,5 +1,6 @@
 require "test_helper"
 require "socket"
+require "railtree/setup"
 
 class SetupTest < Minitest::Test
   include RepositoryFixture
@@ -316,6 +317,28 @@ class SetupTest < Minitest::Test
 
     assert status.success?, output
     refute File.exist?(File.join(@linked, "calls"))
+  end
+
+  def test_unique_hostnames_and_secondary_ports
+    settings = { "server" => { "hostname" => "worktree", "services" => %w[vite api-docs] } }
+    [ @main, @linked ].each { |root| prepare(root, settings) }
+    assert_equal "localhost", URI(Railtree::Setup.new(@main).info.fetch("url")).host
+    info = Railtree::Setup.new(@linked).info
+    assert_equal "#{service_name(@linked)}.localhost", URI(info.fetch("url")).host
+    assert_equal %w[vite api-docs], info.fetch("services").keys
+    script(@linked, "dev", 'puts ENV.fetch("API_DOCS_PORT")')
+    free = TCPServer.open("127.0.0.1", 0) { |s| s.local_address.ip_port.to_s }
+    output, status = run_script(@linked, "worktree", "server", variables: { "API_DOCS_PORT" => free })
+    assert status.success?, output
+    assert_equal free, output.strip
+    output, status = run_script(@linked, "worktree", "server", variables: { "VITE_PORT" => free, "PORT" => free })
+    refute status.success?
+    assert_includes output, "both use port"
+    TCPServer.open("127.0.0.1", 0) do |server|
+      output, status = run_script(@linked, "worktree", "server", variables: { "VITE_PORT" => server.local_address.ip_port.to_s })
+      refute status.success?
+      assert_includes output, "VITE_PORT"
+    end
   end
 
   def test_rejects_unsafe_environments_before_any_application_command

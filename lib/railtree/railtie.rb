@@ -42,6 +42,9 @@ module Railtree
         mailer.default_url_options = (mailer.default_url_options || {}).merge(url_options)
       end
       app.routes.default_url_options.merge!(url_options)
+      if Railtree.current && app.config.respond_to?(:action_cable) && url_options[:host] != "localhost"
+        app.config.action_cable.allowed_request_origins ||= [Railtree.app_url.to_s.delete_suffix("/")]
+      end
       app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
     end
 
