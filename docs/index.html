@@ -125,11 +125,11 @@
         <p>Install the gem and run the generator from the main checkout.</p>
         <pre class="snippet"><code>bundle install
 bin/rails generate railtree:install</code></pre>
-        <p id="portless-setup">Prefer named URLs? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>portless: true</code> in <code>config/worktree.yml</code>.</p>
+        <p id="portless-setup">Prefer named URLs? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
 
         <h3>2. Commit the setup</h3>
         <p>Include the generated files so new worktrees have them.</p>
-        <pre class="snippet"><code>git add Gemfile Gemfile.lock bin/worktree config/worktree.yml
+        <pre class="snippet"><code>git add Gemfile Gemfile.lock bin/worktree config/railtree.yml
 git commit -m "Set up Railtree"</code></pre>
 
         <h3>3. Start a worktree</h3>
@@ -155,18 +155,20 @@ queue_name = "shop_#{tree}_default"</code></pre>
       </div>
       <div class="instructions">
         <h3>Start with fresh data</h3>
-        <p>Keep the default for repeatable samples, time-sensitive seeds, or records that create accounts in another service. Omit the strategy or put this in <code>config/worktree.yml</code>.</p>
-        <pre class="snippet"><code>database_strategy: fresh</code></pre>
+        <p>Keep the default for repeatable samples, time-sensitive seeds, or records that create accounts in another service. Omit the strategy or put this in <code>config/railtree.yml</code>.</p>
+        <pre class="snippet"><code>database:
+  strategy: fresh</code></pre>
         <h3>Reproduce a bug with existing records</h3>
         <p>Choose a <a href="#postgresql-cloning">development clone</a> to start with the cart and coupons from your main checkout. Subsequent edits stay local. Uploaded files and external accounts need separate handling.</p>
         <h3>Reuse clean sample data</h3>
         <p>For a large PostgreSQL schema or slow, repeatable seeds, <a href="https://github.com/justinko/railtree#reuse-clean-seeds">build a seeded template</a>. New checkouts with matching inputs can copy it across branches without reading your main database.</p>
-        <pre class="snippet"><code>database_strategy: seeded</code></pre>
-        <p>Railtree keeps up to three templates per repository, app name and PostgreSQL cluster. A fourth fingerprint replaces the least recently used template. Allow space for all three, a temporary replacement and a full copy per checkout.</p>
-        <p>Run <code>bin/worktree template:status</code> to check the current fingerprint and cache usage. Use <code>template:refresh</code> to rebuild that fingerprint or <code>template:remove</code> to clear all verified templates.</p>
+        <pre class="snippet"><code>database:
+  strategy: seeded</code></pre>
+        <p>Railtree keeps up to three templates by default per repository, app name and PostgreSQL cluster. A fourth fingerprint replaces the least recently used template. Allow space for each cached template, a temporary replacement and a full copy per checkout.</p>
+        <p>Run <code>bin/worktree template status</code> to check the current fingerprint and cache usage. Use <code>bin/worktree template refresh</code> to rebuild that fingerprint or <code>bin/worktree template remove</code> to clear all verified templates.</p>
         <h3>Trying to speed up setup?</h3>
         <p>Time a new checkout for each option. Check whether loading the schema, running seeds, or another step takes the most time. Repeating setup in an existing worktree skips the initial copy.</p>
-        <pre class="snippet"><code>time bin/worktree --skip-server</code></pre>
+        <pre class="snippet"><code>time bin/worktree setup</code></pre>
       </div>
     </section>
 
@@ -177,10 +179,11 @@ queue_name = "shop_#{tree}_default"</code></pre>
         <a class="text-link" href="https://github.com/justinko/railtree#clone-development-data-from-postgresql">Cloning requirements <svg aria-hidden="true"><use href="#external"/></svg></a>
       </div>
       <div class="instructions">
-        <p>For local PostgreSQL, add <code>--database-strategy=clone</code> to the install command or put this in <code>config/worktree.yml</code> for an existing app.</p>
-        <pre class="snippet"><code>database_strategy: clone</code></pre>
+        <p>For local PostgreSQL, add <code>--database-strategy=clone</code> to the install command or put this in <code>config/railtree.yml</code> for an existing app.</p>
+        <pre class="snippet"><code>database:
+  strategy: clone</code></pre>
         <p>Railtree copies the main development database before running the new worktree’s migrations. It leaves existing databases alone and prepares test databases separately.</p>
-        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, setup stops and lists the active sessions so large databases don’t fall back to a slow dump; set <code>clone_on_busy: dump</code> to stream <code>pg_dump</code> into <code>pg_restore</code> instead. Allow space for a full copy.</p>
+        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, setup stops and lists the active sessions so large databases don’t fall back to a slow dump; set <code>database.clone.on_busy: dump</code> to stream <code>pg_dump</code> into <code>pg_restore</code> instead. Allow space for a full copy.</p>
         <p>If you use <a href="https://github.com/justinko/railtree#postgresql-cleanup">database cleanup</a>, review <code>prepare_primary_clone</code> before copying records that refer to shared resources.</p>
       </div>
     </section>
@@ -208,7 +211,7 @@ queue_name = "shop_#{tree}_default"</code></pre>
         </details>
         <details>
           <summary>Can I use a scratch database for one command?</summary>
-          <p>In a linked worktree, run <code>DATABASE_URL=postgresql://localhost/scratch bin/worktree with-database-urls console</code>. The next command uses normal isolation. You can also <a href="https://github.com/justinko/railtree#use-another-database-for-one-command">select named roles or run a Rails runner script</a>. Use read-only credentials for reporting.</p>
+          <p>In a linked worktree, run <code>DATABASE_URL=postgresql://localhost/scratch bin/worktree exec console</code>. The next command uses normal isolation. You can also <a href="https://github.com/justinko/railtree#use-another-database-for-one-command">select named roles or run a Rails runner or dbconsole</a>. Use read-only credentials for reporting.</p>
         </details>
         <details>
           <summary>Do I have to change my Rails configuration?</summary>

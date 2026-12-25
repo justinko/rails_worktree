@@ -2,14 +2,14 @@ module Railtree
   # Only the launcher can authorize a different target. Keep the URLs in this
   # process, out of the environment inherited by other Rails commands.
   class DatabaseUrls
-    USAGE = "Usage: bin/worktree with-database-urls [--roles=primary,queue] console|runner [arguments]"
+    COMMANDS = %w[console runner dbconsole].freeze
+    USAGE = "Usage: bin/worktree exec [--roles=primary,queue] console|runner|dbconsole [arguments]"
 
     class << self
       attr_reader :current
 
-      def run(arguments)
-        roles = arguments.first&.start_with?("--roles=") ? arguments.shift.delete_prefix("--roles=") : "primary"
-        unless roles.match?(/\A[a-z0-9_]+(?:,[a-z0-9_]+)*\z/) && %w[console runner].include?(arguments.first)
+      def run(arguments, roles: "primary")
+        unless roles.match?(/\A[a-z0-9_]+(?:,[a-z0-9_]+)*\z/) && COMMANDS.include?(arguments.first)
           raise Error, USAGE
         end
         raise Error, "Cannot override database URLs during setup" if ENV.key?("RAILTREE_SETUP")
@@ -56,13 +56,13 @@ module Railtree
           url ||= fallback
         end
         raise Error, "Supply a database URL for #{role}" if url.to_s.strip.empty?
-        [role, url]
+        [ role, url ]
       end
     end
 
     def apply!(expected, env)
       @urls.each do |role, url|
-        target = expected.fetch([env, role]) { raise Error, "No database configured for #{env}.#{role}" }
+        target = expected.fetch([ env, role ]) { raise Error, "No database configured for #{env}.#{role}" }
         if target.key?("url") || !%w[postgresql mysql2 trilogy].include?(target["adapter"])
           raise Error, "Use an explicit server adapter and database without url: for #{env}.#{role}"
         end

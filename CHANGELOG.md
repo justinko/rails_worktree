@@ -2,44 +2,68 @@
 
 ## Unreleased
 
-- Use `bin/worktree with-database-urls` to point a single Rails console or
-  runner at another database. Thanks to [Janko Marohnić](https://github.com/janko)
+### Breaking changes (v1.0 redesign)
+
+- Rename `config/worktree.yml` to `config/railtree.yml` with a strictly validated
+  nested schema (`name`, `server`, `setup`, `database`, `database.clone`,
+  `database.seeded`). Unknown keys now raise `Railtree::Error`.
+- Replace mixed `bin/worktree` flags and colon commands with an `OptionParser`-backed
+  subcommand CLI (`up`, `setup`, `server`, `reset`, `prune [--dry-run]`, `archive`,
+  `template status|refresh|remove`, `exec`, `info [--json]`, `hook [claude]`,
+  `version`, `help`). Unknown commands and flags fail loudly with a non-zero exit.
+- Move all on-disk state under `<common_dir>/railtree/<app>/` and
+  `<git_dir>/railtree/<app>/` using versioned JSON (`version: 2`). Remove the
+  `clone-v2:` UUID-prefix compatibility hack and legacy `railtree-seeded-v1:`
+  PostgreSQL comment parser in favor of structured JSON database comments.
+- Auto-discover managed development roles from `config/database.yml` during
+  PostgreSQL setup and registration, removing the redundant `databases:` config list.
+- Separate `setup.seed` (per-checkout `db:seed`) from `database.seeded.seed_file`
+  (reusable template seed file) and add configurable `database.seeded.cache_size`
+  and `server.port_range`.
+- Rename `config.railtree.mailer` to `config.railtree.mailer_urls` and
+  `config.railtree.session_store` to `config.railtree.session_cookie`.
+- Shorten the worktree identity slug from 12 to 8 characters (`<slug8>_<hash8>`,
+  max 17 bytes) and insert `_<identity>` before trailing `_development`/`_test`
+  suffixes on non-conventional database names instead of duplicating the environment name.
+- Preserve `Symbol` vs `String` return types in `Railtree.suffixed`.
+
+### Improvements
+
+- Extract `Railtree::Adapters::PostgreSQL` using a dedicated isolated
+  `ActiveRecord::ConnectionAdapters::ConnectionHandler` for maintenance and
+  verification queries. Cleanup releases idle target connections before checking for
+  other clients and switches `ActiveRecord::Base` only for application callbacks.
+- Consolidate development worktree setup into a single Rails boot (`railtree:setup` /
+  `railtree:pre_setup`) and track newly created empty databases via PostgreSQL OID diffs.
+- Detect Git worktrees in pure Ruby by reading `.git` and `commondir` directly,
+  avoiding a `git rev-parse` subprocess spawn on every development and test Rails boot.
+- Support optional `(connection)` argument in `config.railtree.before_database_drop`,
+  `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
+  `bin/worktree info [--json]`.
+- Add `Railtree.linked?`, `Railtree.namespace(key, separator: "_")`, and
+  `Railtree.port(service = nil, root: nil)` (with deterministic secondary service
+  ports such as `Railtree.port(:vite)`).
+- Check both IPv4 (`127.0.0.1`) and IPv6 (`::1`) loopback availability before
+  starting the local server, and decouple the hardcoded Portless patch version.
+- Use `bin/worktree exec` to point a single Rails console, dbconsole, or runner
+  at another database. Thanks to [Janko Marohnić](https://github.com/janko)
   for proposing the use case in [PR #9](https://github.com/justinko/railtree/pull/9).
-- Stop setup and list connected sessions by default when a `database_strategy: clone`
-  source is in use (`clone_on_busy: fail`), instead of silently falling back to
-  a slow `pg_dump` and `pg_restore`. Set `clone_on_busy: dump` to opt into live
-  dumps (which now also report the connected session names). Wait briefly for
-  Railtree's own verification connection to disconnect from the source before
-  treating it as busy. Thanks to [Janko Marohnić](https://github.com/janko) for
-  proposing the feature in [PR #11](https://github.com/justinko/railtree/pull/11).
-- Skip roles confirmed in `external_databases` during PostgreSQL worktree
-  cleanup so apps with external roles or a shared-primary cache role can enable
-  pruning. Thanks to [Janko Marohnić](https://github.com/janko) for
+- Stop setup and list connected sessions by default when a `database.strategy: clone`
+  source is in use (`database.clone.on_busy: fail`), instead of silently falling back to
+  a slow `pg_dump` and `pg_restore`. Thanks to [Janko Marohnić](https://github.com/janko)
+  for proposing the feature in [PR #11](https://github.com/justinko/railtree/pull/11).
+- Skip roles confirmed in `database.external` during PostgreSQL worktree cleanup.
+  Thanks to [Janko Marohnić](https://github.com/janko) for
   [PR #13](https://github.com/justinko/railtree/pull/13).
-- Switch `lc_messages` to `C` for PostgreSQL copy sessions when permitted so
-  copy-on-write cloning works on servers with localized default diagnostics.
+- Switch `lc_messages` to `C` for PostgreSQL copy sessions when permitted.
   Thanks to [Janko Marohnić](https://github.com/janko) for
   [PR #12](https://github.com/justinko/railtree/pull/12).
 - Ignore PostgreSQL autovacuum workers when checking whether a database is in
   use during cloning, seeded template operations, and worktree cleanup. Thanks to
   [Janko Marohnić](https://github.com/janko) for [PR #10](https://github.com/justinko/railtree/pull/10).
-- Read the checkout's port with `Railtree::Server.port` before Rails boots.
-  Requiring `railtree/server` or `railtree/setup` early now lets Rails load
-  the Railtie later in the same process. Thanks to
+- Read the checkout's port before Rails boots while allowing Rails to load the
+  Railtie later in the same process. Thanks to
   [Janko Marohnić](https://github.com/janko) for [PR #8](https://github.com/justinko/railtree/pull/8).
-- Choose fresh setup, a main checkout clone or a reusable seeded PostgreSQL
-  template with `database_strategy`. Override it per setup with
-  `--database-strategy`. Resets rebuild using the selected strategy.
-- Replace `clone_databases` with `database_strategy: clone` and `clone_roles`.
-  Use `--database-strategy=clone` in place of the installer’s `--clone`.
-- Reuse up to three seeded PostgreSQL templates across branches per repository,
-  app name and cluster. A fourth fingerprint replaces the least recently used
-  template. Allow room for a temporary replacement and each checkout copy.
-  `template:status` shows cache usage, `template:refresh` rebuilds the current
-  fingerprint and `template:remove` clears all verified templates.
-- Set `config.railtree.seeded_template_safe_to_copy = true` to allow cleanup
-  without a preparation hook when reusable seeds have no shared resource
-  references. Main database clones still require the hook for cleanup callbacks.
 
 ## 0.2.1
 

@@ -1,16 +1,15 @@
-require "active_support/core_ext/file/atomic"
-require "json"
 require "securerandom"
+require_relative "state_store"
 
 module Railtree
-  # Shared by all branches of one clone. Keep the lock separate from the file
-  # being atomically replaced, including while a callback or DROP is in flight.
+  # Shared by all branches of one clone. Stored under <common_dir>/railtree/<app>/registry.json
+  # with an exclusive lock file separate from the atomically replaced JSON file.
   class Registry
+    SCHEMA_VERSION = 2
     UUID = /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
-    CLONE_PREFIX = "clone-v2:"
 
     def self.primary_clone?(entry)
-      entry.fetch("instance").start_with?(CLONE_PREFIX)
+      entry["primary_clone"] == true
     end
 
     def initialize(tree, config)
@@ -18,13 +17,9 @@ module Railtree
       @config = config
       @root = tree.root
       @common = tree.common_dir
-      @file = File.join(@common, "#{config.name}-worktrees.json")
-      @marker = "#{config.name}-instance"
+      @store = StateStore.new(tree, config)
     end
 
-    # 0.1.x ignores additional JSON fields, but requires bare UUIDs both in
-    # the registry and on discovery. Protect even an unregistered checkout
-    # from later registration by an old branch without opting it into pruning.
     def protect_primary_clone(server)
       locked do |entries|
         _, live = inventory(register: true)
@@ -33,13 +28,12 @@ module Railtree
         if entry && (!same_checkout?(entry, checkout) || (entry["server"] && entry["server"] != server))
           raise Error, "Checkout or PostgreSQL server changed before publishing clone"
         end
-        instance = CLONE_PREFIX + checkout.fetch("instance").delete_prefix(CLONE_PREFIX)
-        if entry && entry["instance"] != instance
-          entry["instance"] = instance
+        if entry && !entry["primary_clone"]
+          entry["primary_clone"] = true
           save(entries)
         end
-        if checkout["instance"] != instance
-          File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
+        unless checkout["primary_clone"]
+          write_checkout_state(@tree, checkout.fetch("instance"), primary_clone: true)
         end
       end
     end
@@ -49,9 +43,10 @@ module Railtree
       locked do |entries|
         entry = entries[@root]
         next true if entry && Registry.primary_clone?(entry)
-        marker = @tree.git_path(@marker)
-        next false if missing?(marker)
-        read_instance(marker, @root).start_with?(CLONE_PREFIX)
+
+        path = @store.checkout_state_path(@tree)
+        next false if @store.missing?(path)
+        read_checkout_state(path, @root).fetch("primary_clone")
       end
     end
 
@@ -101,17 +96,17 @@ module Railtree
         entry = entries[@root]
         _, live = inventory
         unless entry && entry["server"] && entry["setup_id"] == setup_id && same_checkout?(entry, live[@root])
-          raise Error, "Custom setup did not register this PostgreSQL checkout. Run bin/rails db:prepare inside setup_command or disable pruning."
+          raise Error, "Custom setup did not register this PostgreSQL checkout. Run bin/rails db:prepare inside setup.command or disable pruning."
         end
       end
     end
 
-    # Without a block, register live checkouts and check whether Rails is needed.
-    # The Rails process repeats discovery under the same lock before doing any work.
-    def run(action)
+    # Without a block, register live checkouts and return candidate paths.
+    # With dry_run: true, verify candidates and yield without modifying registry state.
+    def run(action, dry_run: false)
       locked do |entries|
-        paths, live = inventory(register: true)
-        if (live.keys - entries.keys).any?
+        paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
+        if !dry_run && (live.keys - entries.keys).any?
           live.each { |path, checkout| entries[path] ||= checkout }
           save(entries)
         end
@@ -122,7 +117,7 @@ module Railtree
         failed = false
         targets.each do |path|
           entry = entries.fetch(path)
-          verify = -> { verify!(path, entry, live[path], action) }
+          verify = -> { verify!(path, entry, live[path], action, allow_unregistered: dry_run) }
           begin
             verify.call
             yield entry, verify
@@ -132,6 +127,8 @@ module Railtree
             failed = true
             next
           end
+
+          next if dry_run
 
           # Orca may archive again before removing the checkout. Keep its
           # verified cluster and roles until prune confirms removal.
@@ -153,43 +150,48 @@ module Railtree
     end
 
     private
-      # Only after verified removal. Write the marker first so a retry can
-      # recognize a still-prefixed registration after an interruption.
+      # Only after verified removal. Clear checkout state first so a retry can
+      # recognize a still-protected registration after an interruption.
       def clear_clone_protection(entries, entry)
         return unless Registry.primary_clone?(entry)
 
-        instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
-        File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
+        write_checkout_state(@tree, entry.fetch("instance"), primary_clone: false)
         if entries.key?(@root)
-          entry["instance"] = instance
+          entry["primary_clone"] = false
           save(entries)
         end
       end
 
       def locked
         DatabaseUrls.require_isolation!
-        File.open("#{@file}.lock", "a") do |lock|
-          raise Error, "Cannot lock worktree registry" unless lock.flock(File::LOCK_EX)
+        @store.with_lock(@store.registry_lock_path, "Cannot lock worktree registry") do
           yield read
         end
       end
 
       def same_checkout?(entry, checkout)
-        # A retry after interruption between the registry and marker writes
-        # still refers to the original instance, never a replacement checkout.
-        checkout && entry["identity"] == checkout["identity"] &&
-          (entry["instance"] == checkout["instance"] || entry["instance"] == CLONE_PREFIX + checkout["instance"])
+        checkout && entry["identity"] == checkout["identity"] && entry["instance"] == checkout["instance"]
       end
 
-      def read_instance(marker, path)
-        unless File.file?(marker) && !File.symlink?(marker) && valid_instance?(instance = File.read(marker))
-          raise Error, "Cannot verify checkout instance for #{path}"
+      def read_checkout_state(path, root_path)
+        data = @store.read_json(path, invalid_message: "Cannot verify checkout instance for #{root_path}")
+        unless data.is_a?(Hash) && data["version"] == SCHEMA_VERSION &&
+            valid_uuid?(data["instance"]) && (data["primary_clone"] == true || data["primary_clone"] == false)
+          raise Error, "Cannot verify checkout instance for #{root_path}"
         end
-        instance
+        data
       end
 
-      def valid_instance?(value)
-        value.is_a?(String) && UUID.match?(value.delete_prefix(CLONE_PREFIX))
+      def write_checkout_state(tree, instance, primary_clone:)
+        @store.write_json(@store.checkout_state_path(tree), {
+          "version" => SCHEMA_VERSION,
+          "instance" => instance,
+          "primary_clone" => primary_clone
+        })
+      end
+
+      def valid_uuid?(value)
+        value.is_a?(String) && UUID.match?(value)
       end
 
       def candidates(action, entries, paths, live)
@@ -205,7 +207,7 @@ module Railtree
         end
         entries.each_key do |path|
           next if live.key?(path)
-          if paths.include?(path) || !missing?(path)
+          if paths.include?(path) || !@store.missing?(path)
             warn "Keeping #{path}: still registered in Git or present on disk"
           else
             targets << path
@@ -215,19 +217,23 @@ module Railtree
       end
 
       def read
-        return {} if missing?(@file)
-        raise Error, "Unexpected registry file" if File.symlink?(@file) || !File.file?(@file)
-        entries = JSON.parse(File.read(@file))
-        unless entries.is_a?(Hash) && entries.all? { |path, entry|
+        data = @store.read_json(@store.registry_path, invalid_message: "Invalid worktree registry: #{@store.registry_path}")
+        return {} if data.nil?
+
+        unless data.is_a?(Hash) && data["version"] == SCHEMA_VERSION && data["worktrees"].is_a?(Hash)
+          raise Error, "Invalid worktree registry: #{@store.registry_path}"
+        end
+
+        entries = data["worktrees"]
+        unless entries.all? { |path, entry|
           File.absolute_path(path) == path && entry.is_a?(Hash) &&
-            valid_instance?(entry["instance"]) && entry["identity"] == GitWorktree.identity_for(path) &&
+            valid_uuid?(entry["instance"]) && entry["identity"] == GitWorktree.identity_for(path) &&
+            (entry["primary_clone"] == true || entry["primary_clone"] == false) &&
             valid_database_settings?(entry)
         }
-          raise Error, "Invalid worktree registration in #{@file}"
+          raise Error, "Invalid worktree registration in #{@store.registry_path}"
         end
         entries
-      rescue JSON::ParserError
-        raise Error, "Invalid worktree registry: #{@file}"
       end
 
       def valid_database_settings?(entry)
@@ -238,21 +244,14 @@ module Railtree
       end
 
       def save(entries)
-        File.atomic_write(@file) { |file| file.write(JSON.generate(entries)) }
+        @store.write_json(@store.registry_path, { "version" => SCHEMA_VERSION, "worktrees" => entries })
       end
 
-      def missing?(path)
-        File.lstat(path)
-        false
-      rescue Errno::ENOENT
-        true
-      end
-
-      def inventory(register: false)
+      def inventory(register: false, allow_unregistered: false)
         paths = @tree.inventory.map { |record| record.first.delete_prefix("worktree ") }
         linked = paths.drop(1)
         directories = File.join(@common, "worktrees")
-        count = missing?(directories) ? 0 : Dir.children(directories).count { |name| File.directory?(File.join(directories, name)) }
+        count = @store.missing?(directories) ? 0 : Dir.children(directories).count { |name| File.directory?(File.join(directories, name)) }
         unless paths.include?(@root) && linked.include?(@root) == @tree.linked? &&
             paths.uniq == paths && count == linked.size && paths.all? { |path| File.absolute_path(path) == path }
           raise Error, "Incomplete Git worktree inventory"
@@ -260,37 +259,46 @@ module Railtree
 
         live = {}
         linked.each do |path|
-          next if missing?(path)
+          next if @store.missing?(path)
           tree = GitWorktree.new(path)
           unless tree.root == path && File.file?(File.join(path, ".git")) &&
               File.dirname(tree.git_dir) == directories && tree.common_dir == @common
             raise Error, "Unexpected Git directory for #{path}"
           end
-          marker = File.join(tree.git_dir, @marker)
-          if register && missing?(marker)
-            File.atomic_write(marker) { |file| file.write(SecureRandom.uuid) }
+          state_path = @store.checkout_state_path(tree)
+          if @store.missing?(state_path)
+            if register
+              write_checkout_state(tree, SecureRandom.uuid, primary_clone: false)
+            elsif allow_unregistered
+              next
+            end
           end
-          live[path] = { "instance" => read_instance(marker, path), "identity" => tree.identity }
+          state = read_checkout_state(state_path, path)
+          live[path] = {
+            "instance" => state.fetch("instance"),
+            "identity" => tree.identity,
+            "primary_clone" => state.fetch("primary_clone")
+          }
         end
         [ paths, live ]
       end
 
-      def verify!(path, entry, checkout, action, registered: entry)
-        paths, live = inventory
+      def verify!(path, entry, checkout, action, registered: entry, allow_unregistered: false)
+        paths, live = inventory(allow_unregistered:)
         raise Error, "Registration changed for #{path}" unless read[path] == registered
-        instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
+        instance = entry.fetch("instance")
         if paths.any? { |other| other != path && GitWorktree.identity_for(other) == entry["identity"] } ||
-            live.any? { |other, record| other != path && record["instance"].delete_prefix(CLONE_PREFIX) == instance }
+            live.any? { |other, record| other != path && record["instance"] == instance }
           raise Error, "Another worktree may own the databases for #{path}"
         end
 
         if path != @root
-          raise Error, "Worktree reappeared at #{path}" unless !paths.include?(path) && missing?(path)
+          raise Error, "Worktree reappeared at #{path}" unless !paths.include?(path) && @store.missing?(path)
         elsif !checkout || live[path] != checkout
           raise Error, "Checkout changed during cleanup"
         elsif action == "archive"
           raise Error, "Checkout registration changed" unless same_checkout?(entry, checkout)
-        elsif same_checkout?(entry, checkout) || !missing?(Setup.marker_path(@tree, @config))
+        elsif same_checkout?(entry, checkout) || !@store.missing?(@store.setup_marker_path(@tree))
           raise Error, "Cannot verify checkout replacement at #{path}"
         end
       end

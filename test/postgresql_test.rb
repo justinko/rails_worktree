@@ -8,21 +8,19 @@ class PostgreSQLTest < Minitest::Test
   include PostgreSQL
 
   def test_custom_setup_with_pruning_requires_registration_from_this_run
-    settings = File.join(@linked, "config/worktree.yml")
-    original = File.read(settings)
     marker = Railtree::Setup.marker_path(@tree, config)
-    untracked = original + "setup_command: [bin/rails, db:create, db:migrate]\n"
-    File.write(settings, untracked)
-    assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
+    untracked = { "name" => @app, "setup" => { "command" => [ "bin/rails", "db:create", "db:migrate" ] }, "database" => { "prune" => true } }
+    write_config(@linked, untracked)
+    assert_failure(/did not register.*db:prepare/, @linked, "setup")
     refute File.exist?(marker)
 
-    File.write(settings, original + "setup_command: [bin/rails, db:prepare]\n")
-    run_ok(@linked, "--agent-hook")
+    write_config(@linked, "name" => @app, "setup" => { "command" => [ "bin/rails", "db:prepare" ] }, "database" => { "prune" => true })
+    run_ok(@linked, "hook")
     assert File.exist?(marker)
     assert_includes names, database("development")
 
-    File.write(settings, untracked)
-    assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
+    write_config(@linked, untracked)
+    assert_failure(/did not register.*db:prepare/, @linked, "setup")
     refute File.exist?(marker)
   end
 
@@ -54,8 +52,40 @@ class PostgreSQLTest < Minitest::Test
     assert_equal [ 1, 1, uuid, 1 ], JSON.parse(output.lines.last)
   end
 
+  def test_before_database_drop_accepts_optional_connection_argument
+    register_linked
+    primary = database("development")
+    create(primary, token: "with-conn")
+    remove_linked
+    run_ok(@main, "prune", env: { "CALLBACK" => "conn" })
+    assert_equal "with-conn\n", File.read(@events)
+    refute_includes names, primary
+  end
+
+  def test_prune_dry_run_previews_verified_orphans_without_dropping_or_invoking_callbacks
+    register_linked
+    primary = database("development")
+    queue = database("development_queue")
+    create(primary, token: "keep-dry")
+    create(queue)
+    remove_linked
+
+    output = run_ok(@main, "prune", "--dry-run", env: { "CALLBACK" => "yes" })
+    assert_includes output, "Would drop #{primary}"
+    assert_includes output, "Would drop #{queue}"
+    refute File.exist?(@events)
+    assert_includes names, primary
+    assert_includes names, queue
+    assert_equal [ @linked ], @registry.run("prune")
+
+    run_ok(@main, "prune", env: { "CALLBACK" => "yes" })
+    assert_equal "keep-dry\n", File.read(@events)
+    refute_includes names, primary
+    refute_includes names, queue
+  end
+
   def test_setup_and_cleanup_refuse_a_different_cluster_even_with_matching_databases
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     second = PostgreSQL.start_cluster
     refute_nil second
     primary = database("development")
@@ -63,7 +93,7 @@ class PostgreSQLTest < Minitest::Test
       yaml = File.join(path, "config/database.yml")
       File.write(yaml, File.read(yaml).sub(@socket, second))
     end
-    assert_failure(/PostgreSQL server changed/, @linked, "--skip-server")
+    assert_failure(/PostgreSQL server changed/, @linked, "setup")
     remove_linked
     assert_failure(/PostgreSQL server changed/, @main, "prune")
     assert_equal [ @linked ], @registry.run("prune")
@@ -84,16 +114,22 @@ class PostgreSQLTest < Minitest::Test
     refute_includes names, primary
   end
 
-  def test_roles_survive_repeated_setup_and_cleanup_ignores_roles_only_in_the_calling_branch
-    run_ok(@linked, "--skip-server")
+  def test_auto_discovered_roles_survive_repeated_setup_and_cleanup_ignores_unrecorded_roles
+    run_ok(@linked, "setup")
     cable = database("development_cable")
     assert_includes names, cable
-    settings = File.join(@linked, "config/worktree.yml")
-    File.write(settings, File.read(settings).sub("queue, cable", "queue"))
-    run_ok(@linked, "--skip-server")
+    # Remove cable from linked database.yml and re-run setup; registry still remembers cable.
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub(/  cable:\n(?:    .*\n)+/, ""))
+    run_ok(@linked, "setup")
     remove_linked
-    settings = File.join(@main, "config/worktree.yml")
-    File.write(settings, File.read(settings).sub("queue, cable", "queue, other"))
+    # Add an unrelated role in main's database.yml; cleanup only drops what linked recorded.
+    main_yaml = File.join(@main, "config/database.yml")
+    File.write(main_yaml, File.read(main_yaml).sub("\ntest:\n", <<~'OTHER'.gsub(/^/, "  ").prepend("\n") + "test:\n"))
+      other:
+        <<: *default
+        database: <%= Railtree.database("development", "other") %>
+    OTHER
     unrelated = database("development_other")
     create(unrelated)
     run_ok(@main, "prune")
@@ -104,7 +140,7 @@ class PostgreSQLTest < Minitest::Test
 
   def test_empty_setup_initializes_only_new_databases_and_can_be_archived
     FileUtils.rm(Dir[File.join(@linked, "db/*_schema.rb")])
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     %w[development development_queue development_cable test].each do |suffix|
       env = suffix == "test" ? "test" : "development"
       connection(database(suffix)) do |db|
@@ -115,14 +151,48 @@ class PostgreSQLTest < Minitest::Test
     assert_empty names & %w[development development_queue development_cable test].map { |suffix| database(suffix) }
 
     create(database("development"), nil)
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     assert_failure(/metadata/, @linked, "archive")
     assert_includes names, database("development")
   end
 
+  def test_test_reset_does_not_claim_untouched_empty_development_databases
+    register_linked
+    create(database("development"), nil)
+    create(database("test"), "test")
+    File.write(File.join(@linked, "db/schema.rb"), "")
+    env = { "RAILS_ENV" => "test", "RAILTREE_SETUP" => @tree.identity }
+    run_ok(@linked, "db:reset", script: "bin/rails", env:)
+    connection(database("development")) do |db|
+      assert_nil db.exec("SELECT to_regclass('ar_internal_metadata')").getvalue(0, 0)
+    end
+    connection(database("test")) do |db|
+      assert_equal "test", db.exec("SELECT value FROM ar_internal_metadata WHERE key='environment'").getvalue(0, 0)
+    end
+    assert_failure(/metadata/, @linked, "archive")
+  end
+
+  def test_archive_releases_idle_boot_connections_but_refuses_external_clients
+    register_linked
+    primary = database("development")
+    create(primary)
+    FileUtils.mkdir_p(File.join(@linked, "config/initializers"))
+    File.write(File.join(@linked, "config/initializers/query.rb"), <<~RUBY)
+      Rails.application.config.after_initialize do
+        ActiveRecord::Base.connection_pool.with_connection { |db| db.select_value("SELECT 1") }
+      end
+    RUBY
+    connection(primary) do |db|
+      assert_failure(/Active connections/, @linked, "archive")
+      assert_equal "1", db.exec("SELECT 1").getvalue(0, 0)
+    end
+    run_ok(@linked, "archive")
+    refute_includes names, primary
+  end
+
   def test_external_roles_do_not_prevent_cleanup
     [ @main, @linked ].each do |path|
-      File.write(File.join(path, "config/worktree.yml"), "external_databases: [cache, catalog]\n", mode: "a")
+      write_config(path, "name" => @app, "database" => { "prune" => true, "external" => %w[cache catalog] })
       yaml = File.join(path, "config/database.yml")
       File.write(yaml, File.read(yaml).sub("\ntest:\n", <<~'ROLES'.gsub(/^/, "  ").prepend("\n") + "test:\n"))
         cache:
@@ -136,12 +206,12 @@ class PostgreSQLTest < Minitest::Test
           database_tasks: false
       ROLES
     end
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     assert_includes names, database("development")
     run_ok(@linked, "archive")
     assert_empty names.grep(/\A#{database("")}/)
 
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     remove_linked
     run_ok(@main, "prune")
     assert_empty names.grep(/\A#{database("")}/)
@@ -149,8 +219,9 @@ class PostgreSQLTest < Minitest::Test
 
   def test_cleanup_guards_replicas_active_sessions_and_reset_with_external_roles
     [ @main, @linked ].each do |path|
-      File.write(File.join(path, "config/worktree.yml"),
-        "name: #{@app}\nprune: true\ndatabases: [queue, cable]\nexternal_databases: [cache, catalog]\ndatabase_strategy: clone\n")
+      write_config(path, "name" => @app, "database" => {
+        "prune" => true, "strategy" => "clone", "external" => %w[cache catalog]
+      })
       yaml = File.join(path, "config/database.yml")
       File.write(yaml, <<~YAML)
         default: &default
@@ -194,7 +265,7 @@ class PostgreSQLTest < Minitest::Test
       YAML
     end
     create(database("development", nil), token: "main")
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     assert_includes names, database("development")
 
     connection(database("development")) do
@@ -202,15 +273,15 @@ class PostgreSQLTest < Minitest::Test
     end
     assert_includes names, database("development")
 
-    run_ok(@linked, "--reset", "--skip-server")
+    run_ok(@linked, "reset")
     assert_includes names, database("development")
 
-    # A replica still fails cleanup even if listed in external_databases.
-    worktree_yml = File.join(@linked, "config/worktree.yml")
+    # A replica still fails cleanup even if listed in database.external.
     database_yml = File.join(@linked, "config/database.yml")
-    original_worktree = File.read(worktree_yml)
     original_database = File.read(database_yml)
-    File.write(worktree_yml, original_worktree.sub("[cache, catalog]", "[cache, catalog, reader]"))
+    write_config(@linked, "name" => @app, "database" => {
+      "prune" => true, "strategy" => "clone", "external" => %w[cache catalog reader]
+    })
     File.write(database_yml, original_database.sub("\ntest:\n", <<~'REPLICA'.gsub(/^/, "  ").prepend("\n") + "test:\n"))
       reader:
         <<: *default
@@ -220,7 +291,9 @@ class PostgreSQLTest < Minitest::Test
     assert_failure(/Unexpected development database for reader/, @linked, "archive")
 
     # An external role with database_tasks enabled is not skipped by cleanup.
-    File.write(worktree_yml, original_worktree)
+    write_config(@linked, "name" => @app, "database" => {
+      "prune" => true, "strategy" => "clone", "external" => %w[cache catalog]
+    })
     File.write(database_yml, original_database.sub("database: <%= Railtree.database(\"development\") %>\n    database_tasks: false",
       "database: <%= Railtree.database(\"development\") %>\n    database_tasks: true"))
     assert_failure(/Unexpected development database for cache/, @linked, "archive")
@@ -236,7 +309,7 @@ class PostgreSQLTest < Minitest::Test
     create(database("development"))
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
     assert_includes names, database("development")
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     run_ok(@linked, "archive")
     refute_includes names, database("development")
   end
@@ -265,23 +338,25 @@ class PostgreSQLTest < Minitest::Test
   end
 
   def test_archived_checkout_can_be_prepared_again_or_replaced_at_the_same_path
-    run_ok(@linked, "--skip-server")
-    marker = Railtree::Setup.marker_path(@tree, config)
-    instance = @tree.git_path("#{@app}-instance")
-    original = File.read(instance)
+    run_ok(@linked, "setup")
+    marker = @store.setup_marker_path(@tree)
+    state_path = @store.checkout_state_path(@tree)
+    original = JSON.parse(File.read(state_path)).fetch("instance")
     run_ok(@linked, "archive")
     refute File.exist?(marker)
-    run_ok(@linked, "--agent-hook")
+    run_ok(@linked, "hook")
     assert File.exist?(marker)
-    assert_equal original, File.read(instance)
+    assert_equal original, JSON.parse(File.read(state_path)).fetch("instance")
     assert_includes names, database("development")
 
     run_ok(@linked, "archive")
     remove_linked
     git(@main, "worktree", "add", "--quiet", "--detach", @linked)
     write_app(@linked)
-    run_ok(@linked, "--skip-server")
-    refute_equal original, File.read(@tree.git_path("#{@app}-instance"))
+    run_ok(@linked, "setup")
+    new_tree = Railtree::GitWorktree.new(@linked)
+    new_store = Railtree::StateStore.new(new_tree, config)
+    refute_equal original, JSON.parse(File.read(new_store.checkout_state_path)).fetch("instance")
     assert_includes names, database("development")
   end
 
@@ -306,7 +381,7 @@ class PostgreSQLTest < Minitest::Test
 
   def test_reused_path_reproduces_duplicate_table_and_prepares_uuid_schema
     migration("20240101000001", "bigint")
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     primary = database("development")
     assert_equal "bigint", key_type(primary)
     remove_linked
@@ -319,11 +394,11 @@ class PostgreSQLTest < Minitest::Test
     assert_includes output, "PG::DuplicateTable"
     assert_equal "bigint", key_type(primary)
 
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     assert_equal "uuid", key_type(primary)
     connection(primary) { |db| db.exec("INSERT INTO widgets DEFAULT VALUES") }
     git(@linked, "switch", "--quiet", "-c", "another-branch")
-    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "setup")
     connection(primary) { |db| assert_equal "1", db.exec("SELECT count(*) FROM widgets").getvalue(0, 0) }
   end
 
@@ -352,11 +427,11 @@ class PostgreSQLTest < Minitest::Test
     assert_includes names, worker
 
     @admin.exec("ALTER DATABASE #{worker} OWNER TO rw_test")
-    FileUtils.touch(Railtree::Setup.marker_path(@tree, config))
+    @store.touch(@store.setup_marker_path(@tree))
     run_ok(@linked, "archive", env:)
     assert_equal "archive\n", File.read(@events)
     assert_empty names & [ primary, worker ]
-    refute File.exist?(Railtree::Setup.marker_path(@tree, config))
+    refute File.exist?(@store.setup_marker_path(@tree))
     remove_linked
     run_ok(@main, "prune")
     assert_empty @registry.run("prune")
@@ -370,11 +445,11 @@ class PostgreSQLTest < Minitest::Test
     remove_linked
     git(@main, "worktree", "add", "--detach", @linked)
     write_app(@linked)
-    assert_failure(/callback failed/, @linked, "--skip-server", env: { "CALLBACK" => "fail" })
+    assert_failure(/callback failed/, @linked, "setup", env: { "CALLBACK" => "fail" })
     assert_equal "original\n", File.read(@events)
     assert_includes names, primary
     assert_includes names, database("test")
-    run_ok(@linked, "--skip-server", env: { "CALLBACK" => "yes" })
+    run_ok(@linked, "setup", env: { "CALLBACK" => "yes" })
     assert_equal "original\noriginal\nsetup\n", File.read(@events)
   end
 
@@ -385,7 +460,7 @@ class PostgreSQLTest < Minitest::Test
     create(primary, token: "other")
     register_linked(Railtree::GitWorktree.new(other))
     git(@main, "worktree", "remove", other)
-    output = run_ok(@linked, "--skip-server", env: { "CALLBACK" => "fail" })
+    output = run_ok(@linked, "setup", env: { "CALLBACK" => "fail" })
     assert_includes output, "callback failed"
     assert_equal "other\nsetup\n", File.read(@events)
     assert_equal [ other ], @registry.run("prune")
@@ -468,8 +543,8 @@ class PostgreSQLTest < Minitest::Test
       }
       begin
         Railtree::Databases.run("prune")
-      rescue SystemExit => error
-        raise if error.success?
+      rescue Railtree::Error => error
+        puts error.message
       end
       raise "not restored" unless initial == ActiveRecord::Base.connection_db_config && Resource.pluck(:token) == ["main"]
     APP
@@ -477,6 +552,23 @@ class PostgreSQLTest < Minitest::Test
     assert_includes output, "inventory changed"
     assert_includes names, primary
     assert_equal [ @linked ], @registry.run("prune")
+  end
+
+  def test_isolated_admin_connections_do_not_clobber_active_record_base
+    create(database("development", nil), token: "main")
+    script = <<~'APP'
+      require "railtree/adapters/postgresql"
+      initial = ActiveRecord::Base.connection_db_config
+      adapter = Railtree::Adapters::PostgreSQL.new(initial.configuration_hash)
+      adapter.connect("postgres") do |conn|
+        raise "expected postgres" unless conn.current_database == "postgres"
+        raise "ActiveRecord::Base clobbered" unless ActiveRecord::Base.connection_db_config == initial
+      end
+      raise "ActiveRecord::Base changed" unless ActiveRecord::Base.connection_db_config == initial
+      puts Resource.pluck(:token).first
+    APP
+    output = run_ok(@main, "runner", script, script: "bin/rails")
+    assert_equal "main", output.lines.last.strip
   end
 
   private

@@ -41,6 +41,7 @@ module PostgreSQL
     @app = "rw_#{SecureRandom.hex(4)}"
     @tree = Railtree::GitWorktree.new(@linked)
     @registry = Railtree::Registry.new(Railtree::GitWorktree.new(@main), config)
+    @store = Railtree::StateStore.new(@tree, config)
     @events = File.join(@directory, "events")
     @admin = connection("postgres")
     assert_equal File.realpath(File.join(@socket, "data")), File.realpath(@admin.exec("SHOW data_directory").getvalue(0, 0))
@@ -59,14 +60,14 @@ module PostgreSQL
   end
 
   def config
-    Railtree::Config.new(@main, "name" => @app, "databases" => %w[queue cable])
+    Railtree::Config.new(@main, "name" => @app, "database" => { "prune" => true })
   end
 
   # Tests that build databases directly also record their setup on this server.
-  def register_linked(tree = @tree)
+  def register_linked(tree = @tree, roles: %w[queue cable])
     @registry.run("prune")
     server = @admin.exec("SELECT system_identifier FROM pg_control_system()").getvalue(0, 0)
-    Railtree::Registry.new(tree, config).record_setup(server, config.databases)
+    Railtree::Registry.new(tree, config).record_setup(server, roles)
   end
 
   def database(suffix, tree = @tree)
@@ -108,6 +109,10 @@ module PostgreSQL
     output
   end
 
+  def write_config(path, hash)
+    File.write(File.join(path, Railtree::Config::FILE), hash.to_yaml)
+  end
+
   def write_app(path)
     %w[bin config db/migrate].each { |dir| FileUtils.mkdir_p(File.join(path, dir)) }
     %w[queue cable].each do |role|
@@ -117,7 +122,7 @@ module PostgreSQL
         end
       SCHEMA
     end
-    File.write(File.join(path, "config/worktree.yml"), "name: #{@app}\nprune: true\ndatabases: [queue, cable]\n")
+    write_config(path, "name" => @app, "database" => { "prune" => true })
     File.write(File.join(path, "config/database.yml"), <<~YAML)
       default: &default
         adapter: postgresql
@@ -162,7 +167,11 @@ module PostgreSQL
             ENV["PREPARE_CLONE"] != "reject"
           }
         end
-        if ENV["CALLBACK"]
+        if ENV["CALLBACK"] == "conn"
+          config.railtree.before_database_drop = ->(connection) {
+            File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts connection.select_values("SELECT token FROM resources") }
+          }
+        elsif ENV["CALLBACK"]
           config.railtree.before_database_drop = -> {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts Resource.pluck(:token) }
             raise "callback failed" if ENV["CALLBACK"] == "fail"
@@ -186,8 +195,8 @@ module PostgreSQL
       require "rails/commands"
     RUBY
     File.write(File.join(path, "bin/worktree"), <<~RUBY)
-      require "railtree/setup"
-      Railtree::Setup.new(Dir.pwd).run(ARGV)
+      require "railtree/cli"
+      Railtree::CLI.new(Dir.pwd).run(ARGV)
     RUBY
     File.write(File.join(path, "bin/setup"), <<~RUBY)
       #!#{RbConfig.ruby}

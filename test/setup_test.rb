@@ -5,68 +5,75 @@ class SetupTest < Minitest::Test
   include RepositoryFixture
 
   def test_only_boolean_true_registers_on_setup_and_no_orphans_need_no_extra_rails_boot
-    registry = File.join(@main, ".git/app-worktrees.json")
-    [ {}, { "prune" => "false" }, { "prune" => false }, { "prune" => true } ].each do |settings|
+    registry = File.join(@main, ".git/railtree/app/registry.json")
+    [ {}, { "database" => { "prune" => false } }, { "database" => { "prune" => true } } ].each do |settings|
       prepare(@linked, settings)
-      output, status = run_script(@linked, "worktree", "--skip-server")
+      output, status = run_script(@linked, "worktree", "setup")
       assert status.success?, output
-      assert_equal settings["prune"] == true, File.exist?(registry)
+      prune = settings.dig("database", "prune") == true
+      assert_equal prune, File.exist?(registry)
       assert_equal [ "rails db:prepare" ], calls(@linked).grep(/\Arails /)
       File.delete(File.join(@linked, "calls"))
     end
-    assert_equal [ @linked ], JSON.parse(File.read(registry)).keys
+    assert_equal [ @linked ], JSON.parse(File.read(registry)).fetch("worktrees").keys
   end
 
   def test_cloning_only_runs_for_normal_linked_development_setup
     [ @main, @linked ].each do |dir|
-      prepare(dir, "database_strategy" => "clone", "portless" => false)
-      output, status = run_script(dir, "worktree", "--skip-server")
+      prepare(dir, "database" => { "strategy" => "clone" }, "server" => { "portless" => false })
+      output, status = run_script(dir, "worktree", "setup")
       assert status.success?, output
-      expected = dir == @linked ? ["rails railtree:prepare", "setup --skip-server", "rails db:prepare"] : ["setup --skip-server"]
+      expected = dir == @linked ? [ "rails railtree:pre_setup", "setup --skip-server", "rails db:prepare" ] : [ "setup --skip-server" ]
       assert_equal expected, calls(dir)
     end
     File.delete(File.join(@linked, "calls"))
-    output, status = run_script(@linked, "worktree", "--skip-server", variables: { "RAILS_ENV" => "test" })
+    output, status = run_script(@linked, "worktree", "setup", variables: { "RAILS_ENV" => "test" })
     assert status.success?, output
-    assert_equal ["setup --skip-server"], calls(@linked)
+    assert_equal [ "setup --skip-server" ], calls(@linked)
+  end
+
+  def test_reset_requires_the_exact_flag_before_running_any_command
+    prepare(@linked, "server" => { "portless" => false })
+    [ [ "-r" ], [ "up", "--r" ], [ "setup", "--res" ], [ "setup", "--reset", "--res" ] ].each do |args|
+      output, status = run_script(@linked, "worktree", *args)
+      refute status.success?, output
+      assert_includes output, "invalid option"
+      assert_empty calls(@linked)
+    end
+    output, status = run_script(@linked, "worktree", "setup", "--reset")
+    assert status.success?, output
+    assert_includes calls(@linked), "setup --skip-server --reset"
   end
 
   def test_strategy_and_maintenance_guards
-    prepare(@linked, "database_strategy" => "seeded")
-    prepare(@main, "database_strategy" => "seeded")
-    [ [@main, "template:refresh"], [@main, "--database-strategy=clone"],
-      [@linked, "--database-strategy=missing"], [@linked, "template:forget"],
-      [@linked, "template:remove", "--reset"],
-      [@linked, "--database-strategy=clone", "--database-strategy=fresh"] ].each do |dir, *args|
+    prepare(@linked, "database" => { "strategy" => "seeded" })
+    prepare(@main, "database" => { "strategy" => "seeded" })
+    [ [ @main, "template", "refresh" ], [ @main, "setup", "--strategy=clone" ],
+      [ @linked, "setup", "--strategy=missing" ], [ @linked, "template", "forget" ],
+      [ @linked, "template", "remove", "--reset" ],
+      [ @linked, "setup", "--strategy=clone", "--strategy=fresh" ] ].each do |dir, *args|
       output, status = run_script(dir, "worktree", *args)
       refute status.success?, output
       refute File.exist?(File.join(dir, "calls"))
     end
-    prepare(@linked, "clone_databases" => ["primary"])
-    output, status = run_script(@linked, "worktree", "--skip-server")
-    refute status.success?
-    assert_match(/database_strategy: clone and clone_roles/, output)
   end
 
   def test_incompatible_cloning_settings_are_rejected
-    settings = { "name" => "app", "database_strategy" => "clone" }
-    [ { "database" => false }, { "setup_command" => ["bin/custom"] }, { "external_databases" => ["primary"] },
-      { "databases" => ["cache"], "external_databases" => ["cache"] },
-      { "prune" => true, "clone_roles" => ["queue"] }, { "clone_roles" => true },
-      { "clone_roles" => [""] }, { "clone_on_busy" => "never" },
-      { "clone_on_busy" => false }, { "clone_on_busy" => nil } ].each do |override|
-      assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings.merge(override)) }
-    end
-    [ {}, { "database_strategy" => "fresh" }, { "database_strategy" => "seeded" } ].each do |base|
-      assert_raises(Railtree::Error) do
-        Railtree::Config.new(@linked, { "name" => "app", "clone_on_busy" => "dump" }.merge(base))
-      end
-    end
-    assert_raises(Railtree::Error) do
-      Railtree::Config.new(@linked, "name" => "app", "databases" => ["cache"], "external_databases" => ["cache"])
+    [
+      { "name" => "app", "database" => { "strategy" => "clone", "external" => [ "primary" ] } },
+      { "name" => "app", "setup" => { "command" => [ "bin/custom" ] }, "database" => { "strategy" => "clone" } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "roles" => true } } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "roles" => [ "" ] } } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => "never" } } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => false } } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => nil } } },
+      { "name" => "app", "database" => { "strategy" => "fresh", "clone" => { "on_busy" => "dump" } } },
+      { "name" => "app", "database" => { "strategy" => "seeded", "clone" => { "on_busy" => "dump" } } }
+    ].each do |settings|
+      assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings) }
     end
 
-    prepare(@linked, "database_strategy" => "clone", "clone_on_busy" => "dump")
+    prepare(@linked, "database" => { "strategy" => "clone", "clone" => { "on_busy" => "dump" } })
     assert_equal "dump", Railtree::Config.load(@linked).clone_on_busy
     %w[fresh seeded].each do |strategy|
       overridden = Railtree::Config.load(@linked, strategy:)
@@ -76,30 +83,32 @@ class SetupTest < Minitest::Test
   end
 
   def test_existing_dev_script_gets_a_stable_port_or_explicit_override
-    prepare(@linked, "portless" => false)
+    prepare(@linked, "server" => { "portless" => false })
     script(@linked, "dev", 'puts ENV.fetch("PORT")')
-    output, status = run_script(@linked, "worktree", "--skip-server", variables: { "PORT" => nil })
+    output, status = run_script(@linked, "worktree", "setup", variables: { "PORT" => nil })
     assert status.success?, output
     port = output[/http:\/\/localhost:(\d+)/, 1]
     assert_includes 10_000...30_000, port.to_i
     assert_empty calls(@linked).grep(/portless/)
-    assert_equal port, run_script(@linked, "worktree", "--server", variables: { "PORT" => nil }).first.strip
+    assert_equal port, run_script(@linked, "worktree", "server", variables: { "PORT" => nil }).first.strip
     override = TCPServer.open("127.0.0.1", 0) { |server| server.local_address.ip_port.to_s }
-    assert_equal override, run_script(@linked, "worktree", "--server", variables: { "PORT" => override }).first.strip
+    assert_equal override, run_script(@linked, "worktree", "server", variables: { "PORT" => override }).first.strip
   end
 
   def test_reports_a_port_conflict
-    prepare(@linked, "portless" => false)
+    prepare(@linked, "server" => { "portless" => false })
     TCPServer.open("127.0.0.1", 0) do |server|
       port = server.local_address.ip_port.to_s
-      output, status = run_script(@linked, "worktree", "--server", variables: { "PORT" => port })
+      output, status = run_script(@linked, "worktree", "server", variables: { "PORT" => port })
       refute status.success?
       assert_includes output, "Port #{port} is unavailable"
     end
   end
 
   def test_custom_commands_own_setup_and_server_arguments
-    prepare(@linked, "setup_command" => [ "bin/setup", "custom" ], "server_command" => [ "bin/hello", "two words" ], "portless" => false)
+    prepare(@linked,
+      "setup" => { "command" => [ "bin/setup", "custom" ] },
+      "server" => { "command" => [ "bin/hello", "two words" ], "portless" => false })
     script(@linked, "hello", "p ARGV")
     output, status = run_script(@linked, "worktree")
     assert status.success?, output
@@ -108,38 +117,38 @@ class SetupTest < Minitest::Test
   end
 
   def test_disabling_database_isolation_never_forwards_reset_or_runs_implicit_database_setup
-    prepare(@linked, "database" => false, "portless" => false)
-    output, status = run_script(@linked, "worktree", "--reset", "--skip-server")
+    prepare(@linked, "database" => false, "server" => { "portless" => false })
+    output, status = run_script(@linked, "worktree", "reset")
     refute status.success?, output
     assert_includes output, "database: false"
     assert_empty calls(@linked)
-    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("railtree-app-setup"))
+    refute File.exist?(Railtree::Setup.marker_path(Railtree::GitWorktree.new(@linked), Railtree::Config.load(@linked)))
 
-    output, status = run_script(@linked, "worktree", "--skip-server")
+    output, status = run_script(@linked, "worktree", "setup")
     assert status.success?, output
     assert_empty calls(@linked)
 
-    prepare(@linked, "database" => false, "portless" => false, "setup_command" => ["bin/setup", "custom"])
-    output, status = run_script(@linked, "worktree", "--skip-server")
+    prepare(@linked, "database" => false, "server" => { "portless" => false }, "setup" => { "command" => [ "bin/setup", "custom" ] })
+    output, status = run_script(@linked, "worktree", "setup")
     assert status.success?, output
     assert_equal [ "setup custom" ], calls(@linked)
   end
 
-  def test_missing_setup_and_dev_fall_back_to_rails
-    prepare(@linked, "portless" => false)
+  def test_missing_setup_and_dev_use_single_boot_railtree_setup_and_rails_server
+    prepare(@linked, "server" => { "portless" => false })
     File.unlink(File.join(@linked, "bin/setup"))
     File.unlink(File.join(@linked, "bin/dev"))
     output, status = run_script(@linked, "worktree")
     assert status.success?, output
-    assert_equal [ "rails db:prepare", "rails db:prepare", "rails server" ], calls(@linked)
+    assert_equal [ "rails railtree:setup", "rails db:prepare", "rails server" ], calls(@linked)
   end
 
   def test_cleanup_refuses_main_archive_non_development_and_extra_arguments
     prepare(@main)
     prepare(@linked)
-    [ [ @main, ["archive"], {} ], [ @linked, ["prune", "--reset"], {} ],
-      [ @linked, ["archive"], { "RAILS_ENV" => "production" } ],
-      [ @linked, ["prune"], { "RAILS_ENV" => "test" } ] ].each do |path, args, variables|
+    [ [ @main, [ "archive" ], {} ], [ @linked, [ "prune", "--reset" ], {} ],
+      [ @linked, [ "archive" ], { "RAILS_ENV" => "production" } ],
+      [ @linked, [ "prune" ], { "RAILS_ENV" => "test" } ] ].each do |path, args, variables|
       output, status = run_script(path, "worktree", *args, variables:)
       refute status.success?, output
       refute File.exist?(File.join(path, "calls"))
@@ -150,7 +159,7 @@ class SetupTest < Minitest::Test
     [ @main, @linked ].each do |path|
       prepare(path)
 
-      output, status = run_script(path, "worktree", "--skip-server")
+      output, status = run_script(path, "worktree", "setup")
 
       assert status.success?, output
       name = service_name(path)
@@ -164,28 +173,26 @@ class SetupTest < Minitest::Test
   end
 
   def test_linked_output_names_isolated_databases_and_notes
-    prepare(@linked, "prune" => true, "databases" => %w[queue cable], "notes" => [ "Start jobs: bin/jobs" ])
+    prepare(@linked, "database" => { "prune" => true }, "setup" => { "notes" => [ "Start jobs: bin/jobs" ] })
 
-    output, status = run_script(@linked, "worktree", "--skip-server")
+    output, status = run_script(@linked, "worktree", "setup")
 
     assert status.success?, output
     identity = Railtree::GitWorktree.new(@linked).identity
     assert_includes output, "Development database: app_#{identity}_development"
-    assert_includes output, "Development queue database: app_#{identity}_development_queue"
-    assert_includes output, "Development cable database: app_#{identity}_development_cable"
     assert_includes output, "Test database: app_#{identity}_test"
     assert_includes output, "Start jobs: bin/jobs"
   end
 
   def test_seeds_when_configured_except_on_reset
-    prepare(@linked, "seed" => true)
+    prepare(@linked, "setup" => { "seed" => true })
 
-    output, status = run_script(@linked, "worktree", "--skip-server")
+    output, status = run_script(@linked, "worktree", "setup")
     assert status.success?, output
     assert_includes calls(@linked), "rails db:seed"
 
     File.delete(File.join(@linked, "calls"))
-    output, status = run_script(@linked, "worktree", "--reset", "--skip-server")
+    output, status = run_script(@linked, "worktree", "reset")
     assert status.success?, output
     assert_equal [ "portless get #{service_name(@linked)} --no-worktree", "setup --skip-server --reset", "rails db:reset" ], calls(@linked)
   end
@@ -195,19 +202,19 @@ class SetupTest < Minitest::Test
     FileUtils.mkdir_p(File.join(@main, "config"))
     File.write(File.join(@main, "config/master.key"), "main-key")
 
-    output, status = run_script(@linked, "worktree", "--skip-server")
+    output, status = run_script(@linked, "worktree", "setup")
     assert status.success?, output
     refute File.symlink?(File.join(@linked, "config/master.key"))
 
-    output, status = run_script(@linked, "worktree", "--skip-server", variables: { "RAILS_MASTER_KEY" => nil })
+    output, status = run_script(@linked, "worktree", "setup", variables: { "RAILS_MASTER_KEY" => nil })
     assert status.success?, output
     assert File.symlink?(File.join(@linked, "config/master.key"))
   end
 
   def test_a_required_missing_key_fails_before_running_setup
-    prepare(@linked, "require_master_key" => true)
+    prepare(@linked, "setup" => { "require_master_key" => true })
 
-    output, status = run_script(@linked, "worktree", "--skip-server", variables: { "RAILS_MASTER_KEY" => nil })
+    output, status = run_script(@linked, "worktree", "setup", variables: { "RAILS_MASTER_KEY" => nil })
 
     refute status.success?
     assert_includes output, "Missing credentials key"
@@ -216,7 +223,7 @@ class SetupTest < Minitest::Test
   end
 
   def test_failed_rails_setup_stops_before_seeding_test_preparation_and_server
-    prepare(@linked, "seed" => true)
+    prepare(@linked, "setup" => { "seed" => true })
     File.write(File.join(@linked, "bin/setup"), "#!#{RbConfig.ruby}\nwarn 'Setup failed --skip-server'; exit 23\n")
 
     output, status = run_script(@linked, "worktree")
@@ -238,9 +245,9 @@ class SetupTest < Minitest::Test
   end
 
   def test_server_command_runs_from_the_checkout_and_forwards_configured_arguments
-    prepare(@linked, "server_command" => %w[bin/rails server --pid tmp/server.pid])
+    prepare(@linked, "server" => { "portless" => true, "command" => %w[bin/rails server --pid tmp/server.pid] })
 
-    output, status = run_script(@linked, "worktree", "--server")
+    output, status = run_script(@linked, "worktree", "server")
 
     assert status.success?, output
     assert_equal [ "portless #{service_name(@linked)} bin/rails server --pid tmp/server.pid" ], calls(@linked)
@@ -250,7 +257,7 @@ class SetupTest < Minitest::Test
   def test_agent_hook_skips_the_main_checkout
     prepare(@main)
 
-    output, status = run_script(@main, "worktree", "--agent-hook")
+    output, status = run_script(@main, "worktree", "hook")
 
     assert status.success?, output
     assert_empty output
@@ -260,7 +267,7 @@ class SetupTest < Minitest::Test
   def test_agent_hook_sets_up_a_linked_worktree_once_with_a_summary_on_stdout
     prepare(@linked)
 
-    stdout, stderr, status = run_script_split(@linked, "worktree", "--agent-hook")
+    stdout, stderr, status = run_script_split(@linked, "worktree", "hook")
 
     assert status.success?, stderr
     assert_includes stdout, "App URL: https://#{service_name(@linked)}.localhost"
@@ -270,7 +277,7 @@ class SetupTest < Minitest::Test
     refute calls(@linked).any? { |call| call.end_with?("rails server") }
 
     File.delete(File.join(@linked, "calls"))
-    stdout, _stderr, status = run_script_split(@linked, "worktree", "--agent-hook")
+    stdout, _stderr, status = run_script_split(@linked, "worktree", "hook")
     assert status.success?
     assert_empty stdout
     refute File.exist?(File.join(@linked, "calls"))
@@ -282,16 +289,16 @@ class SetupTest < Minitest::Test
     prepare(nested, "name" => "admin")
 
     [ @linked, nested ].each do |app|
-      output, status = run_script(app, "worktree", "--agent-hook")
+      output, status = run_script(app, "worktree", "hook")
       assert status.success?, output
       assert_includes calls(app), "setup --skip-server"
     end
     tree = Railtree::GitWorktree.new(@linked)
-    assert File.file?(tree.git_path("railtree-app-setup"))
-    assert File.file?(tree.git_path("railtree-admin-setup"))
+    assert File.file?(Railtree::StateStore.new(tree, "app").setup_marker_path)
+    assert File.file?(Railtree::StateStore.new(tree, "admin").setup_marker_path)
 
     [ @linked, nested ].each do |app|
-      output, status = run_script(app, "worktree", "--agent-hook")
+      output, status = run_script(app, "worktree", "hook")
       assert status.success?, output
       assert_empty output
       assert_equal 1, calls(app).count("setup --skip-server")
@@ -300,11 +307,11 @@ class SetupTest < Minitest::Test
 
   def test_a_manual_setup_satisfies_the_agent_hook
     prepare(@linked)
-    output, status = run_script(@linked, "worktree", "--skip-server")
+    output, status = run_script(@linked, "worktree", "setup")
     assert status.success?, output
     File.delete(File.join(@linked, "calls"))
 
-    output, status = run_script(@linked, "worktree", "--agent-hook")
+    output, status = run_script(@linked, "worktree", "hook")
 
     assert status.success?, output
     refute File.exist?(File.join(@linked, "calls"))
@@ -313,11 +320,12 @@ class SetupTest < Minitest::Test
   private
     def prepare(path, settings = {})
       %w[bin config].each { |directory| FileUtils.mkdir_p(File.join(path, directory)) }
-      File.write(File.join(path, "config/worktree.yml"), { "name" => "app", "portless" => true }.merge(settings).to_yaml)
+      defaults = { "name" => "app", "server" => { "portless" => true } }
+      File.write(File.join(path, "config/railtree.yml"), defaults.merge(settings).to_yaml)
       script(path, "worktree", <<~RUBY)
         $LOAD_PATH.unshift #{LIB.inspect}
-        require "railtree/setup"
-        Railtree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
+        require "railtree/cli"
+        Railtree::CLI.new(File.expand_path("..", __dir__)).run(ARGV)
       RUBY
       %w[setup rails dev].each do |command|
         script(path, command, <<~RUBY)

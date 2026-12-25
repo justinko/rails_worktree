@@ -16,7 +16,7 @@ class SetupComparison < Minitest::Test
     raise ArgumentError unless count.positive? && tables.positive? && records.positive?
 
     configure(@main, tables, records)
-    run_ok(@main, "--skip-server")
+    run_ok(@main, "setup")
     puts "\nstrategy,run,seconds,records"
     count.times do |i|
       %w[fresh seeded clone].rotate(i).each do |mode|
@@ -25,12 +25,10 @@ class SetupComparison < Minitest::Test
         write_app(root)
         configure(root, tables, records)
         unless mode == "fresh"
-          File.open(File.join(root, "config/worktree.yml"), "a") do |file|
-            file.puts "database_strategy: #{mode}"
-          end
+          write_config(root, "name" => @app, "database" => { "prune" => true, "strategy" => mode })
         end
         start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        output = run_ok(root, "--skip-server")
+        output = run_ok(root, "setup")
         elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
         target = database("development", Railtree::GitWorktree.new(root))
         rows = connection(target) { |db| db.exec("SELECT count(*) FROM resources").getvalue(0, 0).to_i }
@@ -38,7 +36,7 @@ class SetupComparison < Minitest::Test
         if mode == "seeded"
           assert_equal i.zero?, output.include?("Built #{mode} template")
         end
-        puts [mode, i + 1, elapsed.round(3), rows].join(",")
+        puts [ mode, i + 1, elapsed.round(3), rows ].join(",")
       end
     end
   end

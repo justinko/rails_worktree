@@ -20,7 +20,7 @@ class GeneratedAppTest < Minitest::Test
   def test_api_without_active_record
     generate("--api", "--skip-active-record", reject_clone: true)
     refute_includes @install_output, "PostgreSQL detected"
-    refute YAML.safe_load_file(File.join(@main, "config/worktree.yml")).fetch("database")
+    assert_equal false, YAML.safe_load_file(File.join(@main, "config/railtree.yml")).fetch("database")
     prepare
     run_ok(@linked, "bin/rails", "runner", 'abort if defined?(ActiveRecord::Base) || Rails.application.middleware.any? { |m| m.name.include?("Session::") }')
   end
@@ -30,14 +30,14 @@ class GeneratedAppTest < Minitest::Test
     skip "PostgreSQL tools unavailable" unless socket
     generate("--database=postgresql", connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
     assert_includes @install_output, "PostgreSQL detected"
-    assert_includes @install_output, "add database_strategy: clone to config/worktree.yml"
-    refute YAML.safe_load_file(File.join(@main, "config/worktree.yml")).key?("database_strategy")
+    assert_includes @install_output, "set database.strategy: clone in config/railtree.yml"
+    refute YAML.safe_load_file(File.join(@main, "config/railtree.yml")).key?("database")
     setup = prepare
     # Boot the generated app in the launcher's process, using its real Bundler.require.
     output = run_ok(@linked, RbConfig.ruby, "-e", <<~'RUBY')
       require "bundler/setup"
       require "railtree/server"
-      ENV["PORT"] = Railtree::Server.port.to_s
+      ENV["PORT"] = Railtree.port.to_s
       require_relative "config/environment"
       puts JSON.generate([ENV.fetch("PORT"), Rails.application.routes.default_url_options.fetch(:port),
         ActiveRecord::Base.connection.current_database])
@@ -48,26 +48,26 @@ class GeneratedAppTest < Minitest::Test
     identity = Railtree::GitWorktree.new(@linked).identity
     assert_equal "main_#{identity}_development", database
     @env["PRIMARY_DATABASE_URL"] = "postgresql:///main_#{identity}_test"
-    output = run_ok(@linked, "bin/worktree", "with-database-urls", "runner", <<~'RUBY')
+    output = run_ok(@linked, "bin/worktree", "exec", "runner", <<~'RUBY')
       puts JSON.generate([ActiveRecord::Base.connection.current_database, Rails.env,
-        Rails.application.routes.default_url_options.fetch(:port), Railtree.suffixed(:session_id)])
+        Rails.application.routes.default_url_options.fetch(:port), Railtree.suffixed(:session_id).to_s])
     RUBY
     @env.delete("PRIMARY_DATABASE_URL")
-    assert_equal ["main_#{identity}_test", "development", route_port, "session_id_#{identity}"], JSON.parse(output.lines.last)
+    assert_equal [ "main_#{identity}_test", "development", route_port, "session_id_#{identity}" ], JSON.parse(output.lines.last)
     check_server_databases
   end
 
   def test_postgresql_clone_install_with_stock_database_configuration
     socket = PostgreSQL.start
     skip "PostgreSQL tools unavailable" unless socket
-    generate("--database=postgresql", install: ["--database-strategy=clone"], connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
+    generate("--database=postgresql", install: [ "--database-strategy=clone" ], connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
     refute_includes @install_output, "PostgreSQL detected"
     refute_includes run_ok(@main, "bin/rails", "generate", "railtree:install"), "PostgreSQL detected"
     File.write(File.join(@main, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table(:notes) { |t| t.string :title } }")
     run_ok(@main, "bin/rails", "db:prepare")
     run_ok(@main, "bin/rails", "runner", %q{ActiveRecord::Base.connection.execute("INSERT INTO notes (title) VALUES ('example')")})
 
-    output = run_ok(@linked, "bin/worktree", "--skip-server")
+    output = run_ok(@linked, "bin/worktree", "setup")
     assert_includes output, "Copied main_development to main_"
     assert_equal "example", run_ok(@linked, "bin/rails", "runner",
       'puts ActiveRecord::Base.connection.select_value("SELECT title FROM notes")').lines.last.strip
@@ -76,13 +76,13 @@ class GeneratedAppTest < Minitest::Test
   def test_seeded_install_uses_stock_postgresql_setup_without_a_main_database
     socket = PostgreSQL.start
     skip "PostgreSQL tools unavailable" unless socket
-    generate("--database=postgresql", install: ["--database-strategy=seeded"],
+    generate("--database=postgresql", install: [ "--database-strategy=seeded" ],
       connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
     File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :notes }")
     File.write(File.join(@linked, "db/seeds.rb"), <<~RUBY)
       ActiveRecord::Base.connection.execute("INSERT INTO notes DEFAULT VALUES") if Rails.env.development?
     RUBY
-    output = run_ok(@linked, "bin/worktree", "--skip-server")
+    output = run_ok(@linked, "bin/worktree", "setup")
     assert_includes output, "Built seeded template"
     assert_equal "1", run_ok(@linked, "bin/rails", "runner",
       'puts ActiveRecord::Base.connection.select_value("SELECT count(*) FROM notes")').lines.last.strip
@@ -97,14 +97,14 @@ class GeneratedAppTest < Minitest::Test
       @env["RAILS_ENV"] = "development"
       @env["DATABASE_URL"] = "trilogy://replica.example.test/reporting"
       # Inspect the adapter inputs without contacting a network server.
-      run_ok(@linked, "bin/worktree", "with-database-urls", "runner", <<~'RUBY')
+      run_ok(@linked, "bin/worktree", "exec", "runner", <<~'RUBY')
         config = ActiveRecord::Base.connection_db_config.configuration_hash
         abort unless config[:host] == "replica.example.test" && !config[:socket]
         abort unless ActiveRecord::Base.configurations.configs_for(env_name: "test").first.configuration_hash[:socket]
       RUBY
       target = "main_#{Railtree::GitWorktree.new(@linked).identity}_test"
       @env["DATABASE_URL"] = "trilogy:///#{target}"
-      output = run_ok(@linked, "bin/worktree", "with-database-urls", "runner", "puts ActiveRecord::Base.connection.current_database")
+      output = run_ok(@linked, "bin/worktree", "exec", "runner", "puts ActiveRecord::Base.connection.current_database")
       assert_equal target, output.lines.last.strip
     end
   end
@@ -126,7 +126,7 @@ class GeneratedAppTest < Minitest::Test
         output, status = Open3.capture2e(@env, "bin/rails", "generate", "railtree:install", "--database-strategy=clone", chdir: @main)
         refute status.success?, output
         assert_includes output, "--database-strategy=clone requires PostgreSQL"
-        refute File.exist?(File.join(@main, "config/worktree.yml"))
+        refute File.exist?(File.join(@main, "config/railtree.yml"))
         refute File.exist?(File.join(@main, "bin/worktree"))
       end
       @install_output = run_ok(@main, "bin/rails", "generate", "railtree:install", *install)
@@ -139,9 +139,9 @@ class GeneratedAppTest < Minitest::Test
     end
 
     def prepare
-      output = run_ok(@linked, "bin/worktree", "--skip-server")
+      output = run_ok(@linked, "bin/worktree", "setup")
       assert_match %r{App URL: http://localhost:\d+}, output
-      assert_empty run_ok(@linked, "bin/worktree", "--agent-hook")
+      assert_empty run_ok(@linked, "bin/worktree", "hook")
       output
     end
 

@@ -17,18 +17,23 @@ module Railtree
     end
 
     # Registry entries outlive their directories, so accept an already canonical path.
+    # Keep the slug compact (8 chars + 8-char hash = max 17 bytes) to stay comfortably
+    # within PostgreSQL's 56-byte parallel test database identifier budget.
     def self.identity_for(path)
-      name = File.basename(path).downcase.gsub(/[^a-z0-9]+/, "_").sub(/\A_+/, "")[0, 12].sub(/_+\z/, "")
+      name = File.basename(path).downcase.gsub(/[^a-z0-9]+/, "_").sub(/\A_+/, "")[0, 8].sub(/_+\z/, "")
       "#{name.empty? ? "worktree" : name}_#{Digest::SHA256.hexdigest(path)[0, 8]}"
     end
 
     def identity = self.class.identity_for(root)
 
-    def git_dir = File.realpath(git_paths.first)
+    def git_dir
+      raise Error, "Not a Git checkout: #{root}" unless git_paths.first
+      git_paths.first
+    end
 
     def common_dir
       raise Error, "Not a Git checkout: #{root}" unless git_paths.last
-      File.realpath(git_paths.last)
+      git_paths.last
     end
 
     def inventory
@@ -61,18 +66,57 @@ module Railtree
       true
     end
 
-    # Absolute path for per-worktree state inside the Git directory, e.g. setup markers.
+    # Absolute path for per-worktree state inside the Git directory.
     def git_path(name)
-      git_output("rev-parse", "--path-format=absolute", "--git-path", name).chomp
+      File.join(git_dir, name)
     end
 
     private
+      # Resolve gitdir and commondir directly in Ruby to avoid spawning a git
+      # subprocess on every development/test Rails boot.
       def git_paths
-        @git_paths ||= if File.exist?(File.join(root, ".git"))
-          git_output("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").lines.map(&:chomp)
-        else
-          [ nil, nil ]
+        @git_paths ||= resolve_git_paths
+      end
+
+      def resolve_git_paths
+        dot_git = File.join(root, ".git")
+        return [ nil, nil ] unless File.exist?(dot_git)
+
+        if File.directory?(dot_git)
+          dir = File.realpath(dot_git)
+          return [ dir, dir ]
         end
+
+        if File.file?(dot_git)
+          content = File.read(dot_git)
+          unless (match = /\Agitdir:\s*(.+?)\s*\z/.match(content))
+            raise Error, "Cannot inspect Git worktree at #{root}; check that Git is installed and the checkout is intact"
+          end
+          raw_git_dir = File.expand_path(match[1], root)
+          unless File.directory?(raw_git_dir)
+            raise Error, "Cannot inspect Git worktree at #{root}; check that Git is installed and the checkout is intact"
+          end
+          resolved_git_dir = File.realpath(raw_git_dir)
+
+          commondir_file = File.join(resolved_git_dir, "commondir")
+          common = if File.file?(commondir_file)
+            File.expand_path(File.read(commondir_file).chomp, resolved_git_dir)
+          else
+            # Submodules and separate Git directories own their object store.
+            # A linked checkout with a missing commondir does not.
+            resolved_git_dir
+          end
+          unless File.directory?(File.join(common, "objects")) && File.directory?(File.join(common, "refs"))
+            raise Error, "Cannot inspect Git worktree at #{root}; check that the Git common directory is intact"
+          end
+          resolved_common_dir = File.realpath(common)
+          if resolved_common_dir == resolved_git_dir && File.exist?(File.join(resolved_git_dir, "gitdir"))
+            raise Error, "Cannot inspect Git worktree at #{root}; missing or invalid commondir"
+          end
+          return [ resolved_git_dir, resolved_common_dir ]
+        end
+
+        raise Error, "Cannot inspect Git worktree at #{root}; check that Git is installed and the checkout is intact"
       end
 
       def git_output(*arguments)

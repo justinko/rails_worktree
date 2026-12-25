@@ -1,7 +1,7 @@
 scripts:
   setup: |
     #!/usr/bin/env bash
-    bin/worktree --skip-server
+    bin/worktree setup
 <% if options[:prune] -%>
   archive: |
     #!/usr/bin/env bash

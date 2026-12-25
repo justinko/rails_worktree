@@ -4,18 +4,18 @@ module Railtree
   class Railtie < Rails::Railtie
     config.railtree = ActiveSupport::OrderedOptions.new
     config.railtree.urls = true
-    config.railtree.mailer = true
-    config.railtree.session_store = true
+    config.railtree.mailer_urls = true
+    config.railtree.session_cookie = true
 
     config.before_initialize do |app|
       options = app.config.railtree
 
-      next unless Rails.env.development? && Rails.root.join(Config::FILE).file?
+      next unless Rails.env.development? && Config.configured?(Rails.root)
       next unless options.urls
       next unless Railtree.current || Railtree.config.portless? || ENV.key?("PORT")
 
       url_options = Railtree.url_options
-      if options.mailer && app.config.respond_to?(:action_mailer)
+      if options.mailer_urls && app.config.respond_to?(:action_mailer)
         mailer = app.config.action_mailer
         mailer.default_url_options = (mailer.default_url_options || {}).merge(url_options)
       end
@@ -29,13 +29,13 @@ module Railtree
       end
       next unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && defined?(ActiveRecord::Railtie)
       next unless ENV.keys.any? { |key| key.end_with?("DATABASE_URL") }
-      next unless application.config.root.join(Config::FILE).file? && Railtree.current && Railtree.config.database?
+      next unless Config.configured?(application.config.root) && Railtree.current && Railtree.config.database?
 
       # Base first resolves an empty configuration, before Rails supplies
       # the application's roles. Only the primary URL applies at that point.
       require_relative "database_configuration"
       DatabaseConfiguration.resolve({})
-      application.config.extend(DatabaseTaskConfiguration)
+      application.config.extend(DatabaseConfiguration)
     end
 
     # A Railtie depending on a Rails finisher pulls the main autoloader ahead
@@ -45,8 +45,8 @@ module Railtree
 
       application.initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|
         config = app.config
-        next unless config.railtree.session_store && Railtree.current
-        next if config.api_only || !config.session_store || !Rails.root.join(Config::FILE).file?
+        next unless config.railtree.session_cookie && Railtree.current
+        next if config.api_only || !config.session_store || !Config.configured?(Rails.root)
 
         key = config.session_options[:key] || "_#{Railtree.config.name}_session"
         config.session_options[:key] = Railtree.suffixed(key)
@@ -54,7 +54,7 @@ module Railtree
     end
 
     initializer "railtree.database_guard", before: "active_record.initialize_database" do |app|
-      if Railtree.current && defined?(ActiveRecord::Railtie) && Rails.root.join(Config::FILE).file? && Railtree.config.database?
+      if Railtree.current && defined?(ActiveRecord::Railtie) && Config.configured?(Rails.root) && Railtree.config.database?
         require_relative "database_configuration"
         app.config.extend(DatabaseConfiguration)
       elsif DatabaseUrls.current
@@ -62,39 +62,74 @@ module Railtree
       end
     end
 
-    # Use the Rails processes already started by bin/setup and test preparation.
     rake_tasks do
       DatabaseUrls.require_isolation!
-      next unless ENV["RAILTREE_SETUP"]
 
-      require_relative "setup"
-      (Setup::TEMPLATE_ACTIONS + %w[prepare reset]).each do |action|
-        task "railtree:#{action}" => "db:load_config" do
+      namespace :railtree do
+        task setup: "db:load_config" do
           unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-            abort "Database copying requires a linked development checkout"
+            abort "Worktree setup requires a linked development checkout"
           end
-          if action == "reset"
-            require_relative "databases"
-            Databases.reset!
-          elsif action == "prepare" && Railtree.config.database_strategy == "clone"
-            require_relative "database_cloner"
-            DatabaseCloner.new.run
-          else
-            require_relative "seeded_template"
-            SeededTemplate.new.run(action == "prepare" ? nil : action.delete_prefix("template:"))
-          end
+          require_relative "databases"
+          Databases.setup!(reset: ENV["RAILTREE_RESET"] == "1")
         rescue Railtree::Error => error
           abort error.message
         end
+
+        task pre_setup: "db:load_config" do
+          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
+            abort "Worktree setup requires a linked development checkout"
+          end
+          require_relative "databases"
+          Databases.pre_setup!(reset: ENV["RAILTREE_RESET"] == "1")
+        rescue Railtree::Error => error
+          abort error.message
+        end
+
+        task prepare: "db:load_config" do
+          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
+            abort "Database copying requires a linked development checkout"
+          end
+          require_relative "databases"
+          Databases.prepare_copy!
+        rescue Railtree::Error => error
+          abort error.message
+        end
+
+        task reset: "db:load_config" do
+          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
+            abort "Database copying requires a linked development checkout"
+          end
+          require_relative "databases"
+          Databases.reset!
+        rescue Railtree::Error => error
+          abort error.message
+        end
+
+        namespace :template do
+          %w[status refresh remove].each do |action|
+            task action => "db:load_config" do
+              unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
+                abort "Template commands require a linked development checkout"
+              end
+              require_relative "seeded_template"
+              SeededTemplate.new.run(action)
+            rescue Railtree::Error => error
+              abort error.message
+            end
+          end
+        end
       end
 
-      task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
-      next unless task
-
-      Rake::Task.define_task("db:load_config") do
-        if Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity && (Railtree.config.prune? || Railtree.config.copy?)
-          require_relative "databases"
-          Databases.track_setup(Rake::Task[task])
+      if ENV["RAILTREE_SETUP"]
+        task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
+        if task
+          Rake::Task.define_task("db:load_config") do
+            if Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity && (Railtree.config.prune? || Railtree.config.copy?)
+              require_relative "databases"
+              Databases.track_setup(Rake::Task[task])
+            end
+          end
         end
       end
     end

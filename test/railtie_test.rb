@@ -14,11 +14,14 @@ class RailtieTest < Minitest::Test
     assert_equal({ "primary" => "app_development", "queue" => "app_development_queue" }, result.fetch("development"))
     assert_equal "app_test", result.fetch("test")
     assert_equal "session_id", result.fetch("cookie")
+    assert_equal "Symbol", result.fetch("cookie_class")
+    assert_equal "cache", result.fetch("namespace")
+    assert_equal false, result.fetch("linked")
     assert_nil result.fetch("worktree")
   end
 
   def test_main_checkout_uses_explicit_port_unless_url_integration_is_disabled
-    File.write(File.join(@main, "config/worktree.yml"), "name: app\n")
+    File.write(File.join(@main, "config/railtree.yml"), "name: app\n")
     result = boot(@main, "PORT" => "4100", "CUSTOM" => "1")
     expected = { "host" => "localhost", "protocol" => "http", "port" => 4100 }
     assert_equal expected.merge("script_name" => "/mail"), result.fetch("mailer_url_options")
@@ -31,7 +34,7 @@ class RailtieTest < Minitest::Test
     end
   end
 
-  def test_linked_development_isolates_databases_cookies_and_urls
+  def test_linked_development_isolates_databases_cookies_namespaces_and_urls
     identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "PORTLESS_URL" => "https://review.example.test:8443")
 
@@ -39,6 +42,9 @@ class RailtieTest < Minitest::Test
       result.fetch("development"))
     assert_equal "app_#{identity}_test", result.fetch("test")
     assert_equal "session_id_#{identity}", result.fetch("cookie")
+    assert_equal "Symbol", result.fetch("cookie_class")
+    assert_equal "cache:#{identity}", result.fetch("namespace")
+    assert_equal true, result.fetch("linked")
     assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
     assert_equal identity, result.fetch("worktree")
     assert_equal "app setting", result.fetch("app_worktree")
@@ -48,12 +54,13 @@ class RailtieTest < Minitest::Test
     assert_includes result.fetch("hosts"), "review.example.test"
   end
 
-  def test_test_environment_isolates_databases_without_renaming_cookies
+  def test_test_environment_isolates_databases_and_namespaces_without_renaming_cookies
     identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "RAILS_ENV" => "test")
 
     assert_equal "app_#{identity}_test", result.fetch("test")
     assert_equal "session_id", result.fetch("cookie")
+    assert_equal "cache:#{identity}", result.fetch("namespace")
   end
 
   def test_conflicting_database_urls_fail_without_printing_credentials
@@ -68,12 +75,30 @@ class RailtieTest < Minitest::Test
     end
   end
 
+  def test_legacy_config_cannot_silently_disable_database_isolation
+    File.rename(File.join(@linked, "config/railtree.yml"), File.join(@linked, "config/worktree.yml"))
+    File.write(File.join(@linked, "config/database.yml"), <<~YAML)
+      development:
+        adapter: postgresql
+        database: app_development
+      test:
+        adapter: postgresql
+        database: app_test
+    YAML
+    %w[development test].each do |env|
+      output, status = boot_process(@linked, "RAILS_ENV" => env)
+      refute status.success?, output
+      assert_includes output, "config/worktree.yml"
+      assert_includes output, "config/railtree.yml"
+    end
+  end
+
   def test_boots_without_a_config_file_so_the_generator_can_run
-    File.delete(File.join(@main, "config/worktree.yml"))
+    File.delete(File.join(@main, "config/railtree.yml"))
     output, status = boot_process(@main, {})
 
     assert status.success?, output
-    refute_includes output, "config/worktree.yml is missing"
+    refute_includes output, "config/railtree.yml is missing"
     assert_equal "dummy_test", JSON.parse(output.lines.last).fetch("test")
   end
 
@@ -84,6 +109,12 @@ class RailtieTest < Minitest::Test
     assert_equal "_custom_#{result.fetch("worktree")}", result.fetch("session_key")
     assert_equal "/mail", result.fetch("mailer_url_options").fetch("script_name")
     assert_equal "/app", result.fetch("route_url_options").fetch("script_name")
+  end
+
+  def test_disabling_mailer_urls_and_session_cookie_individually
+    result = boot(@linked, "DISABLE_MAILER" => "1", "DISABLE_COOKIE" => "1", "CUSTOM" => "1")
+    assert_equal({ "script_name" => "/mail", "port" => 3000 }, result.fetch("mailer_url_options"))
+    assert_equal "_custom", result.fetch("session_key")
   end
 
   def test_session_store_from_an_application_initializer
@@ -123,15 +154,19 @@ class RailtieTest < Minitest::Test
     assert_equal "session_id_#{identity}", result.fetch("cookie")
     assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
     assert_includes 10_000...30_000, result.fetch("launcher_port")
+    assert_includes 10_000...30_000, result.fetch("vite_port")
+    refute_equal result.fetch("launcher_port"), result.fetch("vite_port")
     expected = { "host" => "review.example.test", "protocol" => "https", "port" => 8443 }
     assert_equal expected, result.fetch("route_url_options")
     assert_equal expected, result.fetch("mailer_url_options")
   end
 
-  def test_early_setup_require_leaves_the_railtie_for_rails
+  def test_early_setup_and_seeded_template_requires_leave_the_railtie_for_rails
     identity = Railtree::GitWorktree.new(@linked).identity
-    result = boot(@linked, "LAUNCHER" => "setup")
-    assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
+    %w[setup cli seeded_template].each do |launcher|
+      result = boot(@linked, "LAUNCHER" => launcher)
+      assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
+    end
   end
 
   def test_launcher_uses_the_main_default_and_validates_explicit_ports
@@ -147,7 +182,9 @@ class RailtieTest < Minitest::Test
     %w[production staging].each do |env|
       result = boot(@linked, "RAILS_ENV" => env, "GIT_DIR" => "/nonexistent")
       assert_nil result.fetch("worktree")
+      assert_equal false, result.fetch("linked")
       assert_equal "session_id", result.fetch("cookie")
+      assert_equal "cache", result.fetch("namespace")
     end
   end
 
@@ -160,7 +197,7 @@ class RailtieTest < Minitest::Test
   private
     def write_app(path)
       FileUtils.mkdir_p(File.join(path, "config"))
-      File.write(File.join(path, "config/worktree.yml"), "name: app\nportless: true\n")
+      File.write(File.join(path, "config/railtree.yml"), { "name" => "app", "server" => { "portless" => true } }.to_yaml)
       File.write(File.join(path, "config/database.yml"), <<~YAML)
         development:
           primary:
@@ -194,9 +231,14 @@ class RailtieTest < Minitest::Test
         case ENV["LAUNCHER"]
         when "setup"
           require "railtree/setup"
+        when "cli"
+          require "railtree/cli"
+        when "seeded_template"
+          require "railtree/seeded_template"
         when "server"
           require "railtree/server"
-          launcher_port = Railtree::Server.port(ARGV.fetch(0))
+          launcher_port = Railtree.port(root: ARGV.fetch(0))
+          vite_port = Railtree.port(:vite, root: ARGV.fetch(0))
           ENV["PORT"] = launcher_port.to_s
         end
         require "rails"
@@ -211,6 +253,8 @@ class RailtieTest < Minitest::Test
           config.eager_load = Rails.env.production?
           config.logger = Logger.new(nil)
           config.railtree.urls = false if ENV["DISABLE_URLS"]
+          config.railtree.mailer_urls = false if ENV["DISABLE_MAILER"]
+          config.railtree.session_cookie = false if ENV["DISABLE_COOKIE"]
           config.api_only = true if ENV["API_ONLY"]
           config.session_store :disabled if ENV["DISABLE_SESSION"]
           if ENV["CUSTOM"]
@@ -220,6 +264,7 @@ class RailtieTest < Minitest::Test
           end
           config.x.worktree = "app setting"
           config.x.authentication_cookie_name = Railtree.suffixed(:session_id)
+          config.x.cache_namespace = Railtree.namespace("cache", separator: ":")
         end
         Rails.application.initialize!
         ActiveRecord::Base
@@ -239,11 +284,15 @@ class RailtieTest < Minitest::Test
           "test" => configurations.configs_for(env_name: "test").first.database,
           "profile" => (OAuth::Profile.name if ENV["CHECK_AUTOLOAD"]),
           "cookie" => Rails.application.config.x.authentication_cookie_name.to_s,
+          "cookie_class" => Rails.application.config.x.authentication_cookie_name.class.name,
+          "namespace" => Rails.application.config.x.cache_namespace,
+          "linked" => Railtree.linked?,
           "store" => Rails.application.config.session_store.to_s,
           "expiry" => Rails.application.config.session_options&.dig(:expire_after),
           "session_key" => Rails.application.config.session_options&.dig(:key),
           "worktree" => Railtree.current&.identity,
           "launcher_port" => launcher_port,
+          "vite_port" => vite_port,
           "app_worktree" => Rails.application.config.x.worktree,
           "mailer_url_options" => ActionMailer::Base.default_url_options,
           "route_url_options" => Rails.application.routes.default_url_options,

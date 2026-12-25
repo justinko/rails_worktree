@@ -1,0 +1,24 @@
+# Railtree keeps your existing bin/dev and config/database.yml.
+name: "<%= app_name %>"
+<% if options[:portless] -%>
+
+server:
+  portless: true
+<% end -%>
+
+setup:
+  link_files: [config/master.key]
+  # command: [bin/prepare-worktree]
+<% if !defined?(ActiveRecord::Railtie) -%>
+
+database: false
+<% elsif options[:database_strategy] != "fresh" || options[:prune] -%>
+
+database:
+<% if options[:database_strategy] != "fresh" -%>
+  strategy: <%= options[:database_strategy] %>
+<% end -%>
+<% if options[:prune] -%>
+  prune: true
+<% end -%>
+<% end -%>

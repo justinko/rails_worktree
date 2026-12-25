@@ -1,6 +1,6 @@
 require "json"
 require "rails/generators"
-require "railtree/postgresql_connection"
+require "railtree/adapters/postgresql"
 
 module Railtree
   module Generators
@@ -18,14 +18,14 @@ module Railtree
 
       # CLAUDE_PROJECT_DIR can name the main checkout. Find the app from the session directory.
       CLAUDE_HOOK = %q(ruby -rjson -rpathname -e 'dir = Pathname(JSON.parse($stdin.read).fetch("cwd")).realpath; ) +
-        %q(dir.ascend { |path| script = path.join("bin/worktree"); exec(script.to_s, "--agent-hook") if script.executable?; break if path.join(".git").exist? }')
+        %q(dir.ascend { |path| script = path.join("bin/worktree"); exec(script.to_s, "hook") if script.executable?; break if path.join(".git").exist? }')
 
-      def worktree_config
+      def railtree_config
         unless app_name.match?(/\A[a-z][a-z0-9_]*\z/)
           raise Thor::Error, "Choose --app-name starting with a letter and using lowercase letters, digits and underscores."
         end
         validate_clone_adapter! if options[:database_strategy] != "fresh"
-        install_template "worktree.yml.tt", "config/worktree.yml"
+        install_template "railtree.yml.tt", Config::FILE
       end
 
       def bin_script
@@ -48,7 +48,7 @@ module Railtree
         settings_path = File.join(destination_root, ".claude/settings.json")
         settings = File.exist?(settings_path) ? JSON.parse(File.read(settings_path)) : {}
         session_start = ((settings["hooks"] ||= {})["SessionStart"] ||= [])
-        return say_status(:identical, ".claude/settings.json", :blue) if session_start.to_s.include?("--agent-hook")
+        return say_status(:identical, ".claude/settings.json", :blue) if session_start.to_s.include?("bin/worktree")
 
         session_start << { "matcher" => "startup",
           "hooks" => [ { "type" => "command", "command" => CLAUDE_HOOK, "timeout" => 900 } ] }
@@ -63,15 +63,15 @@ module Railtree
       end
 
       def instructions
-        say "Run bin/worktree in a linked checkout. Customize setup and startup in config/worktree.yml."
+        say "Run bin/worktree in a linked checkout. Customize setup and startup in #{Config::FILE}."
         say "For custom authentication cookies, use Railtree.suffixed(:session_id)."
         say Portless::INSTALLATION if options[:portless]
         if options[:database_strategy] != "fresh"
           say "Use local PostgreSQL and conventional Railtree names. Review seeds and cleanup callbacks before setup."
         elsif suggest_cloning?
-          say "PostgreSQL detected. To start new worktrees with your existing development data, add database_strategy: clone to config/worktree.yml."
+          say "PostgreSQL detected. To start new worktrees with your existing development data, set database.strategy: clone in #{Config::FILE}."
         end
-        say "Pruning requires local PostgreSQL and conventional Railtree names. List additional development roles in config/worktree.yml." if options[:prune]
+        say "Pruning requires local PostgreSQL and conventional Railtree names. Managed development roles are discovered automatically." if options[:prune]
       end
 
       private
@@ -103,7 +103,7 @@ module Railtree
             db.env_name != "development" && db.database == primary.database
           end
 
-          PostgreSQLConnection.local_endpoint(primary.configuration_hash)
+          Adapters::PostgreSQL.local_endpoint(primary.configuration_hash)
           true
         rescue Error, Psych::Exception
           false
