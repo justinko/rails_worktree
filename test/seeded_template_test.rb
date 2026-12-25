@@ -1,6 +1,5 @@
 require "test_helper"
 require "railtree/registry"
-require "railtree/setup"
 require "timeout"
 require_relative "support/postgresql"
 
@@ -546,7 +545,7 @@ class SeededTemplateTest < Minitest::Test
       assert_includes output, error
       assert_equal before, snapshot.call
       assert_equal "setup\n", File.read(@events)
-      assert File.exist?(Railtree::Setup.marker_path(@tree, config))
+      assert File.exist?(@store.setup_marker_path)
     end
     assert_equal [ "seeded" ], tokens(@target)
   end

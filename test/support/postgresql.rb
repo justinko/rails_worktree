@@ -172,7 +172,7 @@ module PostgreSQL
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts connection.select_values("SELECT token FROM resources") }
           }
         elsif ENV["CALLBACK"]
-          config.railtree.before_database_drop = -> {
+          config.railtree.before_database_drop = ->(_connection) {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts Resource.pluck(:token) }
             raise "callback failed" if ENV["CALLBACK"] == "fail"
             Resource.update_all(token: "released")

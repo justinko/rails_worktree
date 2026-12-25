@@ -73,6 +73,36 @@ class GeneratedAppTest < Minitest::Test
       'puts ActiveRecord::Base.connection.select_value("SELECT title FROM notes")').lines.last.strip
   end
 
+  def test_postgresql_clone_copies_real_active_storage_attachments
+    socket = PostgreSQL.start
+    skip "PostgreSQL tools unavailable" unless socket
+    generate("--database=postgresql", "--no-skip-active-storage", "--no-skip-active-job",
+      install: [ "--database-strategy=clone", "--app-name=library" ],
+      connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
+    [ @main, @linked ].each do |root|
+      path = File.join(root, "config/database.yml")
+      File.write(path, File.read(path).gsub("main_development", "library_development").gsub("main_test", "library_test"))
+      File.write(File.join(root, "app/models/book.rb"), "class Book < ApplicationRecord; has_one_attached :cover; end")
+    end
+    run_ok(@main, "bin/rails", "active_storage:install")
+    run_ok(@main, "bin/rails", "db:prepare")
+    run_ok(@main, "bin/rails", "runner", <<~'RUBY')
+      ActiveRecord::Base.connection.create_table(:books)
+      Book.create!.cover.attach(io: StringIO.new("first edition"), filename: "cover.txt", content_type: "text/plain")
+    RUBY
+    File.write(File.join(@main, "storage/development.sqlite3"), "unrelated")
+    output = run_ok(@linked, "bin/worktree", "setup")
+    assert_includes output, "Copied 1 local upload (13 bytes)"
+    refute File.exist?(File.join(@linked, "storage/development.sqlite3"))
+    run_ok(@linked, "bin/rails", "runner", <<~'RUBY')
+      cover = Book.first.cover
+      abort unless cover.download == "first edition"
+      cover.purge
+      abort if Book.first.cover.attached?
+    RUBY
+    run_ok(@main, "bin/rails", "runner", 'abort unless Book.first.cover.download == "first edition"')
+  end
+
   def test_seeded_install_uses_stock_postgresql_setup_without_a_main_database
     socket = PostgreSQL.start
     skip "PostgreSQL tools unavailable" unless socket

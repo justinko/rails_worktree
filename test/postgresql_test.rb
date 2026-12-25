@@ -1,5 +1,4 @@
 require "test_helper"
-require "railtree/setup"
 require "railtree/registry"
 require_relative "support/postgresql"
 
@@ -8,7 +7,7 @@ class PostgreSQLTest < Minitest::Test
   include PostgreSQL
 
   def test_custom_setup_with_pruning_requires_registration_from_this_run
-    marker = Railtree::Setup.marker_path(@tree, config)
+    marker = @store.setup_marker_path
     untracked = { "name" => @app, "setup" => { "command" => [ "bin/rails", "db:create", "db:migrate" ] }, "database" => { "prune" => true } }
     write_config(@linked, untracked)
     assert_failure(/did not register.*db:prepare/, @linked, "setup")
@@ -44,7 +43,7 @@ class PostgreSQLTest < Minitest::Test
     script = <<~'APP'
       require "railtree/databases"
       ids = [Resource.first.id]
-      Rails.application.config.railtree.before_database_drop = -> { ids << Resource.first.id }
+      Rails.application.config.railtree.before_database_drop = ->(_connection) { ids << Resource.first.id }
       Railtree::Databases.run("prune")
       puts JSON.generate(ids << Resource.first.id)
     APP
@@ -52,7 +51,7 @@ class PostgreSQLTest < Minitest::Test
     assert_equal [ 1, 1, uuid, 1 ], JSON.parse(output.lines.last)
   end
 
-  def test_before_database_drop_accepts_optional_connection_argument
+  def test_before_database_drop_receives_the_target_connection
     register_linked
     primary = database("development")
     create(primary, token: "with-conn")
@@ -535,11 +534,9 @@ class PostgreSQLTest < Minitest::Test
     script = <<~'APP'
       require "railtree/databases"
       initial = ActiveRecord::Base.connection_db_config
-      Rails.application.config.railtree.before_database_drop = -> {
+      Rails.application.config.railtree.before_database_drop = ->(connection) {
         raise "wrong target" unless Resource.pluck(:token) == ["orphan"]
-        Resource.connection_pool.with_connection do |connection|
-          connection.execute("CREATE DATABASE #{connection.current_database.sub(/_development$/, '_test')}")
-        end
+        connection.execute("CREATE DATABASE #{connection.current_database.sub(/_development$/, '_test')}")
       }
       begin
         Railtree::Databases.run("prune")

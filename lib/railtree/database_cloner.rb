@@ -1,34 +1,55 @@
 require "securerandom"
 require_relative "databases"
 require_relative "adapters/postgresql"
+require_relative "upload_copier"
 
 module Railtree
   # Copies main-checkout PostgreSQL development databases under the checkout lock.
   # Only a verified copy gets the final name, so db:prepare never sees a
   # half-restored database.
   class DatabaseCloner
-    def run(validate_only: false)
+    def run
       DatabaseUrls.require_isolation!
       roles = selected_roles
       @server = nil
-      if !validate_only && Railtree.config.clone_on_busy == "fail"
-        roles.each do |role|
-          adapter = build_adapter(role.configuration_hash)
-          check_idle_source!(adapter, role)
-          @server ||= adapter.server
+      if block_given?
+        roles = reset_primary(roles) do
+          yield
+          register_setup
         end
+      else
+        if Railtree.config.clone_on_busy == "fail"
+          each_role(roles) { |adapter, role| check_source!(adapter, role) }
+        end
+        register_setup
       end
-      @server = Databases.new(Railtree.identity).register_setup if Railtree.config.prune? && !validate_only
-      roles.each do |role|
-        adapter = build_adapter(role.configuration_hash)
-        copy(adapter, role, validate_only:)
-        @server ||= adapter.server
-      end
+      each_role(roles) { |adapter, role| copy(adapter, role) }
     end
 
     private
-      def build_adapter(config_hash)
-        Adapters::PostgreSQL.new(config_hash, server: @server)
+      # Validate secondary sources first. Keep the prepared primary through
+      # cleanup so the hook runs once, on the exact copy we publish.
+      def reset_primary(roles, &cleanup)
+        primary, others = roles.partition { |role| role.name == "primary" }
+        each_role(others) { |adapter, role| check_source!(adapter, role, reset: true) }
+        if primary.empty?
+          cleanup.call
+        else
+          each_role(primary) { |adapter, role| copy(adapter, role, &cleanup) }
+        end
+        others
+      end
+
+      def register_setup
+        @server = Databases.new(Railtree.identity, server: @server).register_setup if Railtree.config.prune?
+      end
+
+      def each_role(roles)
+        roles.each do |role|
+          adapter = Adapters::PostgreSQL.new(role.configuration_hash, server: @server)
+          yield adapter, role
+          @server ||= adapter.server
+        end
       end
 
       def selected_roles
@@ -59,28 +80,23 @@ module Railtree
         roles
       end
 
-      def copy(adapter, role, validate_only:)
+      def copy(adapter, role, &cleanup)
         source = Railtree.config.database("development", role.name)
         target = role.database
         source_oid = adapter.connect("postgres") do |connection|
-          if !validate_only && adapter.database(connection, target)
+          if !cleanup && adapter.database(connection, target)
             puts "Keeping existing #{target}"
             return
           end
-          info = adapter.database(connection, source)
-          if info && validate_only && Railtree.config.clone_on_busy == "fail" && !info["sessions"].zero?
-            refuse_busy!(adapter, connection, source, info.fetch("oid"))
-          end
-          info&.fetch("oid")
+          adapter.database(connection, source)&.fetch("oid")
         end
+        @server ||= adapter.server
         unless source_oid
           puts "#{source} is missing. Rails will prepare #{target} normally."
+          cleanup&.call
           return
         end
-        adapter.verify_environment!(source, source_oid, "development") do |metadata, connection|
-          verify_schema!(role, source, metadata, connection) if validate_only
-        end
-        return if validate_only
+        adapter.verify_environment!(source, source_oid, "development")
 
         strategy = temporary_oid = nil
         temporary = "railtree_clone_#{SecureRandom.hex(12)}"
@@ -106,9 +122,15 @@ module Railtree
           end
         end
 
+        uploads = UploadCopier.new(Railtree.current) if role.name == "primary" && Railtree.config.copy_uploads?
         adapter.verify_environment!(temporary, temporary_oid, "development") do |metadata, connection|
           verify_schema!(role, source, metadata, connection)
           adapter.mark_copy(metadata, connection, target, temporary_oid, source, primary: role.name == "primary")
+          if cleanup
+            uploads&.validate!(connection)
+            cleanup.call
+          end
+          uploads&.copy!(connection)
         end
         adapter.connect("postgres") do |connection|
           adapter.verify_temporary!(connection, temporary, temporary_oid)
@@ -116,12 +138,16 @@ module Railtree
           if role.name == "primary"
             Registry.new(Railtree.current, Railtree.config).protect_primary_clone(adapter.server)
           end
-          adapter.rename_database(connection, temporary, target)
-          temporary_oid = nil
+          Thread.handle_interrupt(Interrupt => :never) do
+            adapter.rename_database(connection, temporary, target)
+            temporary_oid = nil
+          end
         end
+        uploads&.report
         puts "Copied #{source} to #{target} using #{strategy || "pg_dump/pg_restore"}"
       ensure
         if temporary_oid
+          uploads&.rollback
           adapter.connect("postgres") do |connection|
             adapter.verify_temporary!(connection, temporary, temporary_oid)
             connection.drop_database(temporary)
@@ -129,12 +155,21 @@ module Railtree
         end
       end
 
-      def check_idle_source!(adapter, role)
+      def check_source!(adapter, role, reset: false)
         source = Railtree.config.database("development", role.name)
-        adapter.connect("postgres") do |connection|
-          next if adapter.database(connection, role.database)
+        oid = adapter.connect("postgres") do |connection|
+          next if !reset && adapter.database(connection, role.database)
           info = adapter.database(connection, source)
-          refuse_busy!(adapter, connection, source, info.fetch("oid")) if info && !info["sessions"].zero?
+          next unless info
+          if Railtree.config.clone_on_busy == "fail" && !info["sessions"].zero?
+            refuse_busy!(adapter, connection, source, info.fetch("oid"))
+          end
+          info.fetch("oid")
+        end
+        return unless reset && oid
+
+        adapter.verify_environment!(source, oid, "development") do |metadata, connection|
+          verify_schema!(role, source, metadata, connection)
         end
       end
 

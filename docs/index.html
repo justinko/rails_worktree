@@ -159,7 +159,7 @@ queue_name = "shop_#{tree}_default"</code></pre>
         <pre class="snippet"><code>database:
   strategy: fresh</code></pre>
         <h3>Reproduce a bug with existing records</h3>
-        <p>Choose a <a href="#postgresql-cloning">development clone</a> to start with the cart and coupons from your main checkout. Subsequent edits stay local. Uploaded files and external accounts need separate handling.</p>
+        <p>Choose a <a href="#postgresql-cloning">development clone</a> to start with the cart, coupons and local product photos from your main checkout. Subsequent edits stay local. Remote storage and external accounts can still be shared.</p>
         <h3>Reuse clean sample data</h3>
         <p>For a large PostgreSQL schema or slow, repeatable seeds, <a href="https://github.com/justinko/railtree#reuse-clean-seeds">build a seeded template</a>. New checkouts with matching inputs can copy it across branches without reading your main database.</p>
         <pre class="snippet"><code>database:
@@ -183,6 +183,7 @@ queue_name = "shop_#{tree}_default"</code></pre>
         <pre class="snippet"><code>database:
   strategy: clone</code></pre>
         <p>Railtree copies the main development database before running the new worktree’s migrations. It leaves existing databases alone and prepares test databases separately.</p>
+        <p>Cloning the primary also copies local Active Storage uploads referenced by its blobs. Rails already keeps checkout-relative <code>storage/</code> and <code>tmp/</code> directories separate. Set <code>database.clone.copy_uploads: false</code> to skip the file copy.</p>
         <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, setup stops and lists the active sessions so large databases don’t fall back to a slow dump; set <code>database.clone.on_busy: dump</code> to stream <code>pg_dump</code> into <code>pg_restore</code> instead. Allow space for a full copy.</p>
         <p>If you use <a href="https://github.com/justinko/railtree#postgresql-cleanup">database cleanup</a>, review <code>prepare_primary_clone</code> before copying records that refer to shared resources.</p>
       </div>

@@ -122,7 +122,8 @@ class SetupTest < Minitest::Test
     refute status.success?, output
     assert_includes output, "database: false"
     assert_empty calls(@linked)
-    refute File.exist?(Railtree::Setup.marker_path(Railtree::GitWorktree.new(@linked), Railtree::Config.load(@linked)))
+    store = Railtree::StateStore.new(Railtree::GitWorktree.new(@linked), Railtree::Config.load(@linked))
+    refute File.exist?(store.setup_marker_path)
 
     output, status = run_script(@linked, "worktree", "setup")
     assert status.success?, output

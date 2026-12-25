@@ -13,11 +13,6 @@ module Railtree
       end
     end
 
-    # The port of the checkout at root, for a launcher that binds it itself.
-    def self.port(root = Dir.pwd, service: nil)
-      Railtree.port(service, root:)
-    end
-
     def self.check_port(port)
       [ "127.0.0.1", "::1" ].each do |address|
         begin

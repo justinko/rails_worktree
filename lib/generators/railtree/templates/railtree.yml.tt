@@ -17,6 +17,11 @@ database: false
 database:
 <% if options[:database_strategy] != "fresh" -%>
   strategy: <%= options[:database_strategy] %>
+<% if options[:database_strategy] == "clone" -%>
+  # Local Active Storage uploads are copied with the primary by default.
+  # clone:
+  #   copy_uploads: false
+<% end -%>
 <% end -%>
 <% if options[:prune] -%>
   prune: true

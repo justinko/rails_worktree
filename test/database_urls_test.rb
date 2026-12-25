@@ -1,5 +1,4 @@
 require "test_helper"
-require "railtree/setup"
 require "railtree/registry"
 require_relative "support/postgresql"
 
@@ -38,7 +37,7 @@ class DatabaseUrlsTest < Minitest::Test
     APP
     assert_equal [ @scratch, jobs, database("development_cable"), database("development") ], output.lines.map(&:strip)
     refute File.exist?(@events)
-    refute File.exist?(Railtree::Setup.marker_path(@tree, config))
+    refute File.exist?(@store.setup_marker_path)
   end
 
   def test_console_dbconsole_and_test_runner
@@ -242,7 +241,7 @@ class DatabaseUrlsTest < Minitest::Test
     end
     write_config(@linked, "name" => @app, "setup" => { "command" => [ "bin/setup", "--skip-server" ] }, "database" => { "prune" => true })
     reject(/connection details only/, @linked, "setup", env:)
-    refute File.exist?(Railtree::Setup.marker_path(@tree, config))
+    refute File.exist?(@store.setup_marker_path)
     assert_equal records, File.read(registry)
     remove_linked
     reject(/connection details only/, @main, "prune", env:)

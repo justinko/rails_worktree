@@ -17,7 +17,7 @@ module Railtree
     SERVER_KEYS = %w[portless port_range command].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes].freeze
     DATABASE_KEYS = %w[strategy prune external clone seeded].freeze
-    CLONE_KEYS = %w[roles on_busy].freeze
+    CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
 
     DEFAULT_PORT_RANGE = [ 10_000, 29_999 ].freeze
@@ -78,6 +78,7 @@ module Railtree
     def database? = @database
     def prune? = @prune
     def copy? = !clone_roles.empty?
+    def copy_uploads? = database_strategy == "clone" && clone_roles.include?("primary") && @copy_uploads
 
     def template_seed_file
       @template_seed_file || (seed? ? "db/railtree_seeds.rb" : "db/seeds.rb")
@@ -212,6 +213,7 @@ module Railtree
         end
         clone = raw.nil? ? {} : raw
         check_keys!(clone, CLONE_KEYS, "database.clone")
+        @copy_uploads = validate_boolean!(clone.fetch("copy_uploads", true), "database.clone.copy_uploads")
 
         @clone_on_busy = clone.fetch("on_busy", "fail")
         unless CLONE_ON_BUSY.include?(@clone_on_busy)

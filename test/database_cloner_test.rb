@@ -1,5 +1,4 @@
 require "test_helper"
-require "railtree/setup"
 require "railtree/registry"
 require "timeout"
 require_relative "support/postgresql"
@@ -382,6 +381,30 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal "main", token(@source)
   end
 
+  def test_reset_validates_secondary_sources_and_handles_absent_or_unselected_primary
+    enable_cloning(%w[queue primary])
+    queue_source = database("development_queue", nil)
+    queue = database("development_queue")
+    create(queue_source, "production", token: "jobs")
+    create(@target, token: "edited")
+    output, status = run_app(@linked, "reset")
+    refute status.success?, output
+    assert_includes output, "environment metadata"
+    assert_equal "edited", token(@target)
+
+    connection(queue_source) { |db| db.exec("UPDATE ar_internal_metadata SET value = 'development' WHERE key = 'environment'") }
+    assert_includes run_ok(@linked, "reset"), "#{@source} is missing"
+    refute table?(@target, "resources")
+    assert_equal "jobs", token(queue)
+
+    enable_cloning(%w[queue])
+    create(@source, token: "main")
+    connection(queue_source) { |db| db.exec("UPDATE resources SET token = 'updated'") }
+    run_ok(@linked, "reset")
+    refute table?(@target, "resources")
+    assert_equal "updated", token(queue)
+  end
+
   def test_agent_hooks_serialize_without_pruning
     enable_cloning(prune: false)
     create(@source, token: "main")
@@ -534,7 +557,7 @@ class DatabaseClonerTest < Minitest::Test
       assert_failure(/Interrupt|aborted|pre_setup failed|prepare failed/, env:)
       refute_includes names, @target
       assert_empty names.grep(/\Arailtree_clone_/)
-      refute File.exist?(Railtree::Setup.marker_path(@tree, config))
+      refute File.exist?(@store.setup_marker_path)
     end
     run_ok(@linked, "hook")
     assert_equal "main", token(@target)
