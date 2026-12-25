@@ -100,7 +100,6 @@ module ConcurrentApp
       SCHEMA
       path = File.join(root, "config/railtree.yml")
       config = YAML.safe_load_file(path)
-      config["isolation"]["active_job"] = true
       config["server"]["command"] = %w[bin/rails server -b 127.0.0.1]
       File.write(path, config.to_yaml)
       File.write(File.join(root, "config/cable.yml"), <<~'YAML')

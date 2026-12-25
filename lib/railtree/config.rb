@@ -14,7 +14,7 @@ module Railtree
     CLONE_ON_BUSY = %w[fail dump].freeze
 
     TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
-    ISOLATION_KEYS = %w[cache active_job action_cable].freeze
+    ISOLATION_DEFAULTS = { "cache" => true, "action_cable" => true, "active_job" => true }.freeze
     SERVER_KEYS = %w[portless port_range command hostname services].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes provision].freeze
     DATABASE_KEYS = %w[strategy prune external clone seeded].freeze
@@ -64,9 +64,10 @@ module Railtree
         raise Error, "#{FILE} name must contain only lowercase letters, digits, and underscores"
       end
 
-      @isolation = settings.fetch("isolation", {})
-      check_keys!(isolation, ISOLATION_KEYS, "isolation")
-      isolation.each { |key, value| validate_boolean!(value, "isolation.#{key}") }
+      overrides = settings.fetch("isolation", {})
+      check_keys!(overrides, ISOLATION_DEFAULTS.keys, "isolation")
+      overrides.each { |key, value| validate_boolean!(value, "isolation.#{key}") }
+      @isolation = ISOLATION_DEFAULTS.merge(overrides).freeze
 
       configure_server(settings["server"])
       configure_setup(settings["setup"])
@@ -156,7 +157,7 @@ module Railtree
         server = raw.nil? ? {} : raw
         check_keys!(server, SERVER_KEYS, "server")
         @portless = validate_boolean!(server.fetch("portless", false), "server.portless")
-        @hostname = server.fetch("hostname", "localhost")
+        @hostname = server.fetch("hostname", "worktree")
         unless %w[localhost worktree].include?(hostname)
           raise Error, "server.hostname must be localhost or worktree"
         end

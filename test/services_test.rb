@@ -14,18 +14,27 @@ class ServicesTest < Minitest::Test
     end
   end
 
-  def test_missing_options_and_production_preserve_application_settings
-    result = inspect_app(@linked, "shop", "development", enabled: false)
+  def test_explicit_opt_out_only_affects_the_selected_service
+    scope, cache, queue, subscription, cable = inspect_app(@linked, "shop", "development", { "active_job" => false })
+    assert_equal "#{scope}:tenant", cache
+    assert_equal "jobs.mail", queue
+    assert_equal queue, subscription
+    assert_equal "#{scope}:events", cable
+  end
+
+  def test_explicit_opt_out_and_production_preserve_application_settings
+    disabled = { "cache" => false, "active_job" => false, "action_cable" => false }
+    result = inspect_app(@linked, "shop", "development", disabled)
     assert_equal ["tenant", "jobs.mail", "jobs.mail", "events"], result.drop(1)
     result = inspect_app(@linked, "shop", "production")
     assert_equal [nil, "tenant", "jobs.mail", "jobs.mail", "events"], result
   end
 
   private
-    def inspect_app(dir, name, env, enabled: true)
+    def inspect_app(dir, name, env, isolation = nil)
       FileUtils.mkdir_p(File.join(dir, "config"))
       settings = { "name" => name }
-      settings["isolation"] = { "cache" => true, "active_job" => true, "action_cable" => true } if enabled
+      settings["isolation"] = isolation if isolation
       File.write(File.join(dir, Railtree::Config::FILE), settings.to_yaml)
       File.write(File.join(dir, "config/cable.yml"), "#{env}:\n  adapter: redis\n  channel_prefix: events\n")
       script = <<~'APP'

@@ -86,11 +86,7 @@ module Railtree
         prepare = options&.prepare_primary_clone
         if primary && prepare
           stamp = preparation_stamp(connection, target, oid)
-          result = if prepare.arity == 2
-            prepare.call(connection, Target.new(app, Railtree.identity, "development"))
-          else
-            prepare.call(connection)
-          end
+          result = prepare.call(connection, Target.new(app, Railtree.identity, "development"))
           raise Error, "prepare_primary_clone failed" if result == false
           metadata[:railtree_prepared_primary] = stamp
         elsif seeded && options&.seeded_template_safe_to_copy == true

@@ -287,11 +287,7 @@ module Railtree
 
       def invoke_callback(callback, connection)
         reset_models
-        case callback.arity
-        when 0 then callback.call
-        when 2 then callback.call(connection, @target)
-        else callback.call(connection)
-        end
+        callback.call(connection, @target)
       ensure
         reset_models
       end

@@ -11,7 +11,7 @@ server:
 isolation:
   cache: true
   action_cable: true
-  active_job: false # Enable after configuring worker subscriptions.
+  active_job: true # Subscribe workers to Railtree.queue_name(:default) and your other queues.
 
 setup:
   link_files: [config/master.key]
