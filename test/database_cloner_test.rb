@@ -129,10 +129,10 @@ class DatabaseClonerTest < Minitest::Test
     start_autovacuum(@target)
     target_oid = @admin.exec_params("SELECT oid FROM pg_catalog.pg_database WHERE datname = $1", [ @target ]).getvalue(0, 0).to_i
     script = <<~RUBY
-      require "railtree/adapters/postgresql"
-      adapter = Railtree::Adapters::PostgreSQL.new(ActiveRecord::Base.connection_db_config.configuration_hash)
-      adapter.connect("postgres") do |db|
-        adapter.verify_temporary!(db, #{@target.inspect}, #{target_oid})
+      require "railtree/postgresql/client"
+      client = Railtree::PostgreSQL::Client.new(ActiveRecord::Base.connection_db_config.configuration_hash)
+      client.connect("postgres") do |db|
+        client.verify_temporary!(db, #{@target.inspect}, #{target_oid})
       end
     RUBY
     run_ok(@linked, "runner", script, script: "bin/rails")
@@ -533,7 +533,7 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes output, "Cannot run before_database_drop"
     assert_equal "setup\n", File.read(@events)
     assert_equal "shared", token(@target)
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     run_ok(@main, "prune")
     refute_includes names, @target
     assert_equal "shared", token(@source)

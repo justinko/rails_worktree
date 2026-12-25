@@ -351,7 +351,7 @@ Railtree::SeededTemplate.prepare!(
   primary: primary,
   destination: "library_#{Railtree.identity}_development",
   name: "library",
-  seed_dependencies: ["data/books.csv"]
+  dependencies: ["data/books.csv"]
 )
 ```
 
@@ -610,7 +610,7 @@ bin/worktree exec [--roles=R] console|runner|dbconsole [args...]
 bin/worktree adopt IDENTITY                   accept reviewed data at a reused path
 bin/worktree doctor [--json] [--strict]       check database and service isolation
 bin/worktree info [--json]                    print identity, port, URL, and database estimates
-bin/worktree hook [claude]                    set up a linked worktree once; no-op elsewhere
+bin/worktree hook                             set up a linked worktree once; no-op elsewhere
 bin/worktree version                          print Railtree version
 bin/worktree help                             show usage
 ```

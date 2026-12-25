@@ -1,3 +1,4 @@
+require "digest"
 require "fileutils"
 require "json"
 require "securerandom"
@@ -13,8 +14,16 @@ module Railtree
   #   <git_dir>/railtree/<app>/checkout.json
   #   <git_dir>/railtree/<app>/setup
   #   <git_dir>/railtree/<app>/setup.lock
+  #   <git_dir>/railtree/configured/<sha256(relative_app_root)>
   class StateStore
     attr_reader :worktree, :app_name
+
+    # Records that a linked checkout was previously configured with Railtree,
+    # even if config/railtree.yml is later deleted on another branch.
+    def self.configuration_marker(tree)
+      relative = tree.app_root.delete_prefix(tree.root)
+      tree.git_path("railtree/configured/#{Digest::SHA256.hexdigest(relative)}")
+    end
 
     def initialize(worktree, config_or_name)
       @worktree = worktree
@@ -97,6 +106,8 @@ module Railtree
 
     def touch(path)
       FileUtils.mkdir_p(File.dirname(path))
+      raise Error, "Unexpected symlink at #{path}" if File.symlink?(path)
+
       FileUtils.touch(path)
     end
 

@@ -578,7 +578,9 @@ class SeededTemplateTest < Minitest::Test
     run_ok(@linked, "setup")
     run_ok(@linked, "reset")
     assert table?(queue, "ar_internal_metadata")
-    refute File.exist?(@store.registry_path)
+    entry = JSON.parse(File.read(@store.registry_path)).dig("worktrees", @linked)
+    assert_equal false, entry["managed"]
+    refute entry.key?("server")
     @admin.exec("DROP DATABASE #{@admin.quote_ident(queue)}")
     create(queue, nil)
     run_ok(@linked, "setup")
@@ -622,7 +624,9 @@ class SeededTemplateTest < Minitest::Test
     assert_equal [ "edited" ], tokens(@target)
     run_ok(@linked, "reset", env:)
     assert_equal [ "detached" ], tokens(@target)
-    refute File.exist?(@store.registry_path)
+    entry = JSON.parse(File.read(@store.registry_path)).dig("worktrees", @linked)
+    assert_equal false, entry["managed"]
+    refute entry.key?("server")
   end
 
   def test_missing_configured_dependency_fails_closed
@@ -729,7 +733,7 @@ class SeededTemplateTest < Minitest::Test
       { "setup" => { "command" => [ "bin/custom" ] }, "database" => { "strategy" => "seeded" } }
     ].each do |settings|
       assert_raises(Railtree::Error) do
-        Railtree::Config.new(@main, { "name" => @app }.merge(settings))
+        Railtree::Config.new({ "name" => @app }.merge(settings))
       end
     end
   end

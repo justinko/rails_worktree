@@ -9,4 +9,4 @@ system("bundle", "check", out: File::NULL, err: File::NULL) ||
 
 require "bundler/setup"
 require "railtree/cli"
-Railtree::CLI.new(APP_ROOT).run(ARGV)
+Railtree::CLI.start(APP_ROOT, ARGV)

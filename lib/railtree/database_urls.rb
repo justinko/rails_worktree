@@ -12,7 +12,7 @@ module Railtree
         unless roles.match?(/\A[a-z0-9_]+(?:,[a-z0-9_]+)*\z/) && COMMANDS.include?(arguments.first)
           raise Error, USAGE
         end
-        raise Error, "Cannot override database URLs during setup" if managing?
+        raise Error, "Cannot override database URLs during setup" if Env.managing?
 
         @current = new(roles.split(",").uniq)
         # Install the guard even if the application skips Bundler.require.
@@ -23,7 +23,7 @@ module Railtree
       end
 
       def activate_native!(roles)
-        return if current || roles.empty? || managing? || !native_command?
+        return if current || roles.empty? || Env.managing? || !native_command?
 
         selected = roles.select do |role|
           url = url_for(role)
@@ -64,10 +64,6 @@ module Railtree
       end
 
       private
-        def managing?
-          ENV.key?("RAILTREE_SETUP") || ENV.key?("RAILTREE_MANAGEMENT")
-        end
-
         # Rails consumes the command name before loading the application.
         # Require an executing Rails command, not just a loaded command class
         # or a matching argument to some other command.

@@ -2,6 +2,7 @@ require "json"
 require "open3"
 require_relative "registry"
 require_relative "server"
+require_relative "storage_config"
 
 module Railtree
   # Only forward fixed diagnostic messages. An application can log arbitrary
@@ -21,7 +22,7 @@ module Railtree
       tree = GitWorktree.new(@root)
       config = Config.load(@root)
       if tree.linked?
-        if config.database?
+        if config.database.enabled?
           owned = Registry.new(tree, config).claim!(inspect_only: true)
           owned ? pass("checkout", "Checkout instance matches") : warn("checkout", "No recorded owner yet. Run setup")
         end
@@ -55,7 +56,7 @@ module Railtree
 
     private
       def check_ports(config, tree)
-        Server.ports_for(config, tree).each do |key, port|
+        Server.ports_for(config, tree, environment: @environment).each do |key, port|
           Server.check_port(port, key)
           pass("port", "#{key} #{port} available at check time")
         rescue Error
@@ -68,7 +69,12 @@ module Railtree
       def inspect_rails(env)
         command = 'require "railtree/doctor"; puts "RAILTREE_CHECKS=" + JSON.generate(Railtree::Doctor.runtime)'
         # This internal runner must never opt into a developer's scratch database.
-        variables = { "RAILS_ENV" => env, "RAILTREE_INSPECT" => "1", "RAILTREE_RECLAIM" => nil, "RAILTREE_MANAGEMENT" => "1" }
+        variables = {
+          "RAILS_ENV" => env,
+          Env::INSPECT => "1",
+          Env::RECLAIM => nil,
+          Env::MANAGEMENT => "1"
+        }
         output, _, status = Open3.capture3(variables, "bin/rails", "runner", command, chdir: @root)
         line = output.lines.reverse.find { |s| s.start_with?("RAILTREE_CHECKS=") }
         return error("rails", "Cannot inspect Rails. Check application boot in this environment") unless status.success? && line
@@ -80,16 +86,16 @@ module Railtree
 
       def check_databases
         return unless defined?(ActiveRecord::Railtie)
-        return warn("database", "Database isolation disabled") unless Railtree.config.database?
+        return warn("database", "Database isolation disabled") unless Railtree.config.database.enabled?
         return unless Railtree.current
+
+        require_relative "database_isolation"
         configs = ActiveRecord::Base.configurations
         ISOLATED_ENVIRONMENTS.each do |env|
           roles = configs.configs_for(env_name: env, include_hidden: true)
           next warn(env, "No configured database") if roles.empty?
 
-          external, managed = roles.partition do |db|
-            !db.database_tasks? && !db.replica? && Railtree.config.external_databases.include?(db.name)
-          end
+          external, managed = roles.partition { |db| Railtree.config.database.external_role?(db) }
           warn(env, "Unmanaged database may be shared") if external.any?
           if env == Rails.env && !active_primary_matches?(configs.find_db_config(env))
             error(env, "The active primary connection does not match the configured database")
@@ -107,8 +113,8 @@ module Railtree
         return false unless expected && active && active.adapter == expected.adapter
         if active.adapter == "sqlite3"
           return true if active.database == expected.database
-          return false unless [active, expected].all? { |db| DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current) }
-          return false if [active.database, expected.database].include?(":memory:")
+          return false unless [ active, expected ].all? { |db| DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current) }
+          return false if [ active.database, expected.database ].include?(":memory:")
           File.expand_path(active.database, Rails.root) == File.expand_path(expected.database, Rails.root)
         else
           keys = %i[database host port socket schema_search_path]
@@ -195,12 +201,7 @@ module Railtree
 
       def check_storage
         storage = Rails.application.config.active_storage
-        services = storage.service_configurations
-        unless services
-          path = Rails.root.join("config/storage/#{Rails.env}.yml")
-          path = Rails.root.join("config/storage.yml") unless path.file?
-          services = ActiveSupport::ConfigurationFile.parse(path)
-        end
+        services = StorageConfig.load(allow_missing: true)
         entry = services.with_indifferent_access[storage.service]
         case entry&.dig(:service).to_s.downcase
         when "disk"

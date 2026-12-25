@@ -151,9 +151,9 @@ class GitWorktreeTest < Minitest::Test
   end
 
   def test_service_names_replace_underscores_for_hostnames
-    config = Railtree::Config.new(@main, "name" => "book_market")
+    config = Railtree::Config.new("name" => "book_market")
     assert_equal "book-market", config.service_name(GitWorktree.new(@main))
-    assert_equal "book_market_development", config.database("development")
+    assert_equal "book_market_development", config.database_name("development")
   end
 
   def test_nested_rails_app_uses_checkout_identity_and_links_the_corresponding_main_app

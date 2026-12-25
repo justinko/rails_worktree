@@ -277,9 +277,9 @@ class RailtieTest < Minitest::Test
         Rails.application.initialize!
         ActiveRecord::Base
         if ENV["TEST_CLEANUP"]
-          require "railtree/databases"
+          require "railtree/postgresql/cleaner"
           begin
-            Railtree::Databases.new(Railtree.identity).drop! { raise "unexpected drop" }
+            Railtree::PostgreSQL::Cleaner.new(Railtree.identity).drop! { raise "unexpected drop" }
           rescue Railtree::Error => error
             puts error.message
           end

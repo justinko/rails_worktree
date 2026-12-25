@@ -7,30 +7,34 @@ module Railtree
     config.railtree.urls = true
     config.railtree.mailer_urls = true
     config.railtree.session_cookie = true
+    config.railtree.after_setup = nil
+    config.railtree.before_database_drop = nil
+    config.railtree.prepare_primary_clone = nil
+    config.railtree.seeded_template_safe_to_copy = false
 
     initializer "railtree.cache", before: :initialize_cache, group: :all do |app|
       scope = Railtree.resource_namespace
-      next unless scope && Railtree.config.isolation["cache"]
+      next unless scope && Railtree.config.isolation.cache?
       store, *args = Array(app.config.cache_store)
       next unless store == :redis_cache_store
       options = args.last.is_a?(Hash) ? args.pop.dup : {}
       previous = options[:namespace]
       options[:namespace] = if previous.respond_to?(:call)
-        -> { [scope, previous.call].compact.join(":") }
+        -> { [ scope, previous.call ].compact.join(":") }
       else
-        [scope, previous].compact.join(":")
+        [ scope, previous ].compact.join(":")
       end
-      app.config.cache_store = [store, *args, options]
+      app.config.cache_store = [ store, *args, options ]
     end
 
     initializer "railtree.jobs", after: "active_job.set_configs" do |app|
       next unless app.config.respond_to?(:active_job)
       scope = Railtree.resource_namespace
-      next unless scope && Railtree.config.isolation["active_job"]
+      next unless scope && Railtree.config.isolation.active_job?
       jobs = app.config.active_job
       # Rails copies the options when Active Job loads. Scope early job classes
       # immediately, then pick up any later changes from config/initializers.
-      prefix = -> { [scope, jobs.queue_name_prefix.presence].compact.join(jobs.queue_name_delimiter || "_") }
+      prefix = -> { [ scope, jobs.queue_name_prefix.presence ].compact.join(jobs.queue_name_delimiter || "_") }
       loaded_base = final_prefix = nil
       ActiveSupport.on_load(:active_job) do
         loaded_base = self
@@ -48,10 +52,10 @@ module Railtree
     initializer "railtree.cable", after: "action_cable.set_configs" do |app|
       next unless app.config.respond_to?(:action_cable)
       scope = Railtree.resource_namespace
-      next unless scope && Railtree.config.isolation["action_cable"]
+      next unless scope && Railtree.config.isolation.action_cable?
       ActiveSupport.on_load(:action_cable) do
         if cable && cable[:adapter].to_s == "redis"
-          self.cable = cable.merge(channel_prefix: [scope, cable[:channel_prefix]].compact.join(":"))
+          self.cable = cable.merge(channel_prefix: [ scope, cable[:channel_prefix] ].compact.join(":"))
         end
       end
     end
@@ -60,20 +64,38 @@ module Railtree
       return unless defined?(ActiveRecord::Railtie)
       return unless Railtree.current
       unless Config.configured?(Rails.root)
-        if File.exist?(Registry.configuration_marker(Railtree.current))
+        if File.exist?(StateStore.configuration_marker(Railtree.current))
           raise Error, "Restore #{Config::FILE} before booting this previously configured checkout"
         end
         return
       end
-      return unless Railtree.config.database?
+      return unless Railtree.config.database.enabled?
 
       registry = Registry.new(Railtree.current, Railtree.config)
       begin
-        registry.claim!(inspect_only: DatabaseUrls.current || ENV["RAILTREE_INSPECT"] == "1")
+        registry.claim!(inspect_only: DatabaseUrls.current || Env.inspecting?)
       rescue Registry::Replacement
-        raise unless Rails.env.development? && Railtree.config.prune? &&
-          ENV.delete("RAILTREE_RECLAIM") == Railtree.identity && registry.registered_server?
+        raise unless Rails.env.development? && Railtree.config.database.prune? &&
+          Env.consume_reclaim?(Railtree.identity) && registry.registered_server?
       end
+    end
+
+    def self.install_database_guard!(app)
+      require_relative "database_isolation"
+      unless app.config.is_a?(DatabaseIsolation::ConfigurationExtension)
+        app.config.extend(DatabaseIsolation::ConfigurationExtension)
+      end
+    end
+
+    def self.provision!
+      DatabaseUrls.require_isolation!
+      unless Rails.env.development? && Railtree.current && Railtree.config.setup.provision?
+        raise Error, "Provisioning requires a linked development checkout with setup.provision enabled"
+      end
+      callback = Rails.application.config.railtree.after_setup
+      raise Error, "Configure config.railtree.after_setup or disable setup.provision" unless callback
+      target = Target.new(Railtree.config.name, Railtree.identity, "development")
+      raise Error, "after_setup failed" if callback.call(target) == false
     end
 
     config.before_initialize do |app|
@@ -82,7 +104,7 @@ module Railtree
 
       next unless Rails.env.development? && Config.configured?(Rails.root)
       next unless options.urls
-      next unless Railtree.current || Railtree.config.portless? || ENV.key?("PORT")
+      next unless Railtree.current || Railtree.config.server.portless? || ENV.key?("PORT")
 
       url_options = Railtree.url_options
       if options.mailer_urls && app.config.respond_to?(:action_mailer)
@@ -91,7 +113,7 @@ module Railtree
       end
       app.routes.default_url_options.merge!(url_options)
       if Railtree.current && app.config.respond_to?(:action_cable) && url_options[:host] != "localhost"
-        app.config.action_cable.allowed_request_origins ||= [Railtree.app_url.to_s.delete_suffix("/")]
+        app.config.action_cable.allowed_request_origins ||= [ Railtree.app_url.to_s.delete_suffix("/") ]
       end
       app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
     end
@@ -102,16 +124,15 @@ module Railtree
       end
       next unless ISOLATED_ENVIRONMENTS.include?(Rails.env) && defined?(ActiveRecord::Railtie)
       next unless ENV.keys.any? { |key| key.end_with?("DATABASE_URL") }
+      next unless Config.configured?(application.config.root) && Railtree.current && Railtree.config.database.enabled?
 
-      next unless Config.configured?(application.config.root) && Railtree.current && Railtree.config.database?
-
-      DatabaseUrls.activate_native!(Railtree.config.url_overrides)
+      DatabaseUrls.activate_native!(Railtree.config.database.url_overrides)
 
       # Base first resolves an empty configuration, before Rails supplies
       # the application's roles. Only the primary URL applies at that point.
-      require_relative "database_configuration"
-      DatabaseConfiguration.resolve({})
-      application.config.extend(DatabaseConfiguration)
+      require_relative "database_isolation"
+      DatabaseIsolation.resolve({})
+      Railtree::Railtie.install_database_guard!(application)
     end
 
     # A Railtie depending on a Rails finisher pulls the main autoloader ahead
@@ -130,9 +151,8 @@ module Railtree
     end
 
     initializer "railtree.database_guard", before: "active_record.initialize_database" do |app|
-      if Railtree.current && defined?(ActiveRecord::Railtie) && Config.configured?(Rails.root) && Railtree.config.database?
-        require_relative "database_configuration"
-        app.config.extend(DatabaseConfiguration)
+      if Railtree.current && defined?(ActiveRecord::Railtie) && Config.configured?(Rails.root) && Railtree.config.database.enabled?
+        Railtree::Railtie.install_database_guard!(app)
       elsif DatabaseUrls.current
         raise Error, "Database URL overrides require a linked checkout with Active Record isolation"
       end
@@ -142,49 +162,45 @@ module Railtree
       DatabaseUrls.require_isolation!
       Railtree::Railtie.verify_checkout!
 
-      namespace :railtree do
-        task setup: "db:load_config" do
-          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-            abort "Worktree setup requires a linked development checkout"
+      linked_task = lambda do |name, error_message, &block|
+        task name => "db:load_config" do
+          unless Rails.env.development? && Railtree.current && Env.setup_for?(Railtree.identity)
+            abort error_message
           end
-          require_relative "databases"
-          Databases.setup!(reset: ENV["RAILTREE_RESET"] == "1")
+          block.call
         rescue Railtree::Error => error
           abort error.message
         end
+      end
 
-        task pre_setup: "db:load_config" do
-          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-            abort "Worktree setup requires a linked development checkout"
-          end
-          require_relative "databases"
-          Databases.pre_setup!(reset: ENV["RAILTREE_RESET"] == "1")
-        rescue Railtree::Error => error
-          abort error.message
+      namespace :railtree do
+        linked_task.call(:setup, "Worktree setup requires a linked development checkout") do
+          require_relative "postgresql/workflow"
+          PostgreSQL::Workflow.setup!(reset: Env.reset?)
+        end
+
+        linked_task.call(:pre_setup, "Worktree setup requires a linked development checkout") do
+          require_relative "postgresql/workflow"
+          PostgreSQL::Workflow.pre_setup!(reset: Env.reset?)
         end
 
         namespace :template do
           %w[status refresh remove].each do |action|
-            task action => "db:load_config" do
-              unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-                abort "Template commands require a linked development checkout"
-              end
+            linked_task.call(action, "Template commands require a linked development checkout") do
               require_relative "seeded_template"
-              SeededTemplate.new.run(action)
-            rescue Railtree::Error => error
-              abort error.message
+              SeededTemplate.new.public_send(action)
             end
           end
         end
       end
 
-      if ENV["RAILTREE_SETUP"]
+      if ENV[Env::SETUP]
         task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
         if task
           Rake::Task.define_task("db:load_config") do
-            if Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity && (Railtree.config.prune? || Railtree.config.copy?)
-              require_relative "databases"
-              Databases.track_setup(Rake::Task[task])
+            if Railtree.current && Env.setup_for?(Railtree.identity) && (Railtree.config.database.prune? || Railtree.config.database.copy?)
+              require_relative "postgresql/workflow"
+              PostgreSQL::Workflow.track_setup(Rake::Task[task])
             end
           end
         end

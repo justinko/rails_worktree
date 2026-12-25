@@ -285,11 +285,30 @@ class UploadCopierTest < Minitest::Test
     end
   end
 
+  def test_interrupt_during_publication_keeps_uploads_for_the_published_database
+    add_upload("bbbb", "new file")
+    initializer(<<~'RUBY')
+      require "railtree/postgresql/client"
+      module InterruptPublication
+        def rename_database(...)
+          super
+          Thread.current.raise(Interrupt)
+        end
+      end
+      Railtree::PostgreSQL::Client.prepend(InterruptPublication)
+    RUBY
+    output, status = run_app(@linked, "setup")
+    refute status.success?, output
+    assert_includes names, @target
+    assert_equal "new file", File.read(path(@linked, "bbbb"))
+    assert_empty names.grep(/\Arailtree_clone_/)
+  end
+
   def test_failed_database_publication_removes_copied_files
     add_upload("bbbb", "new file")
     initializer(<<~'RUBY')
-      require "railtree/adapters/postgresql"
-      class Railtree::Adapters::PostgreSQL
+      require "railtree/postgresql/client"
+      class Railtree::PostgreSQL::Client
         def rename_database(*)
           raise "failed after file copy" if Rails.root.join("storage/bb/bb/bbbb").file?
         end

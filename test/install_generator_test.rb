@@ -93,7 +93,7 @@ class InstallGeneratorTest < Minitest::Test
     refute File.exist?(file("bin/dev"))
     assert_equal true, settings.dig("server", "portless")
     assert_includes File.read(file("bin/worktree")), 'require "railtree/cli"'
-    assert_includes File.read(file("bin/worktree")), "Railtree::CLI.new"
+    assert_includes File.read(file("bin/worktree")), "Railtree::CLI.start"
     assert_includes File.read(file("orca.yaml")), "bin/worktree setup"
     refute_includes File.read(file("orca.yaml")), "archive"
     refute settings.dig("database", "prune")
@@ -146,6 +146,13 @@ class InstallGeneratorTest < Minitest::Test
 
     assert_equal "kur", YAML.safe_load_file(file("config/railtree.yml")).fetch("name")
     assert_includes File.read(file(".codex/environments/environment.toml")), 'name = "kur"'
+  end
+
+  def test_default_app_name_strips_leading_and_trailing_underscores
+    trailing = File.join(File.dirname(@root), "-my-app-")
+    FileUtils.mkdir_p(trailing)
+    capture_io { Railtree::Generators::InstallGenerator.start([], destination_root: trailing) }
+    assert_equal "my_app", Railtree::Config.load(trailing).name
   end
 
   def test_claude_hook_runs_the_session_worktree_setup
