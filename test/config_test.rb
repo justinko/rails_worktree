@@ -18,10 +18,23 @@ class ConfigTest < Minitest::Test
     assert_equal "fresh", config.database_strategy
     assert_equal false, config.prune?
     assert_equal [], config.external_databases
+    assert_equal [], config.url_overrides
     assert_equal [], config.clone_roles
     assert_equal "fail", config.clone_on_busy
     assert_equal "db/seeds.rb", config.template_seed_file
     assert_equal 3, config.template_cache_size
+  end
+
+  def test_database_url_overrides_require_a_list_of_role_names
+    config = ->(roles) do
+      Railtree::Config.new(@linked, "name" => "shop", "database" => { "url_overrides" => roles })
+    end
+    assert_equal %w[primary queue], config.call(%w[primary queue primary]).url_overrides
+    assert_empty Railtree::Config.new(@linked, "name" => "shop", "database" => false).url_overrides
+    [ true, nil, "primary", [ 1 ], [ "" ], [ "QUEUE" ], [ "bad-role" ] ].each do |roles|
+      error = assert_raises(Railtree::Error) { config.call(roles) }
+      assert_includes error.message, "database.url_overrides"
+    end
   end
 
   def test_copy_uploads_defaults_to_enabled_only_for_primary_clones

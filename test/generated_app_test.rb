@@ -52,8 +52,11 @@ class GeneratedAppTest < Minitest::Test
       puts JSON.generate([ActiveRecord::Base.connection.current_database, Rails.env,
         Rails.application.routes.default_url_options.fetch(:port), Railtree.suffixed(:session_id).to_s])
     RUBY
-    @env.delete("PRIMARY_DATABASE_URL")
     assert_equal [ "main_#{identity}_test", "development", route_port, "session_id_#{identity}" ], JSON.parse(output.lines.last)
+    allow_native_primary
+    output = run_ok(@linked, "bin/rails", "runner", "puts ActiveRecord::Base.connection.current_database")
+    assert_equal "main_#{identity}_test", output.lines.last.strip
+    @env.delete("PRIMARY_DATABASE_URL")
     check_server_databases
   end
 
@@ -136,10 +139,25 @@ class GeneratedAppTest < Minitest::Test
       @env["DATABASE_URL"] = "trilogy:///#{target}"
       output = run_ok(@linked, "bin/worktree", "exec", "runner", "puts ActiveRecord::Base.connection.current_database")
       assert_equal target, output.lines.last.strip
+      allow_native_primary
+      output = run_ok(@linked, "bin/rails", "runner", "puts ActiveRecord::Base.connection.current_database")
+      assert_equal target, output.lines.last.strip
+      @env["DATABASE_URL"] = "trilogy://replica.example.test/reporting"
+      run_ok(@linked, "bin/rails", "runner", <<~'RUBY')
+        config = ActiveRecord::Base.connection_db_config.configuration_hash
+        abort unless config[:host] == "replica.example.test" && !config[:socket] && config[:database_tasks] == false
+      RUBY
     end
   end
 
   private
+    def allow_native_primary
+      path = File.join(@linked, Railtree::Config::FILE)
+      config = YAML.safe_load_file(path)
+      config["database"] = { "url_overrides" => [ "primary" ] }
+      File.write(path, config.to_yaml)
+    end
+
     def generate(*options, connection: nil, install: [], reject_clone: false)
       @env = ENV.keys.grep(/\A(?:PG|MYSQL|.*DATABASE_URL\z)/).to_h { |key| [ key, nil ] }
       @env.merge!("RAILS_ENV" => "development", "RAILS_MASTER_KEY" => nil, "PORT" => nil,

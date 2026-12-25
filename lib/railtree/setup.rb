@@ -204,7 +204,8 @@ module Railtree
 
         runner = 'require "railtree/databases"; begin; Railtree::Databases.run(ARGV.fetch(0), dry_run: ARGV[1] == "true"); rescue Railtree::Error => error; abort error.message; end'
         out = dry_run ? :out : :err
-        success = system({ "RAILS_ENV" => "development" }, "bin/rails", "runner", runner, action, dry_run.to_s, out:)
+        success = system({ "RAILS_ENV" => "development", "RAILTREE_MANAGEMENT" => "1" },
+          "bin/rails", "runner", runner, action, dry_run.to_s, out:)
         if action == "prepare"
           # A failed boot can be tolerated only if this instance owns its registration.
           if registry.run(action).include?(worktree.root)
@@ -264,7 +265,7 @@ module Railtree
               cleanup("prepare")
             end
             command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
-            command("bin/rails", "db:seed", out:) if config.seed? && !reset
+            command({}, "bin/rails", "db:seed", out:) if config.seed? && !reset
             task = reset ? "db:reset" : "db:prepare"
             command(test_environment, "bin/rails", task, out:) if linked_development?
           elsif linked_development?
@@ -279,7 +280,7 @@ module Railtree
             warn "Skipping bin/setup without --skip-server support. Set setup.command to customize setup." if File.exist?("bin/setup")
             task = reset ? "db:reset" : "db:prepare"
             command(setup_environment, "bin/rails", task, out:)
-            command("bin/rails", "db:seed", out:) if config.seed? && !reset
+            command({}, "bin/rails", "db:seed", out:) if config.seed? && !reset
           end
         end
 
@@ -300,8 +301,8 @@ module Railtree
         end
       end
 
-      def command(*arguments, out:)
-        system(*arguments, out:) || raise(Error, "#{arguments.grep(String).join(" ")} failed")
+      def command(environment, *arguments, out:)
+        system(environment.merge("RAILTREE_MANAGEMENT" => "1"), *arguments, out:) || raise(Error, "#{arguments.join(" ")} failed")
       end
 
       def report(io)

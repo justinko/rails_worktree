@@ -23,7 +23,7 @@ class DatabaseUrlsTest < Minitest::Test
     jobs = "#{@app}_jobs"
     create(jobs)
     env = { "PRIMARY_DATABASE_URL" => @url, "DATABASE_URL" => "postgresql:///ignored", "QUEUE_DATABASE_URL" => "postgres:///#{jobs}" }
-    output = run_ok(@linked, COMMAND, "--roles=primary,queue", "runner", <<~'APP', "archive", env:)
+    code = <<~'APP'
       abort unless ARGV == ["archive"] && ENV.keys.grep(/DATABASE_URL\z/).empty?
       configs = ActiveRecord::Base.configurations
       abort unless configs.configs_for(env_name: "development").map(&:name) == ["cable"]
@@ -35,9 +35,77 @@ class DatabaseUrlsTest < Minitest::Test
       end
       system("bin/rails", "runner", "puts ActiveRecord::Base.connection.current_database", exception: true)
     APP
-    assert_equal [ @scratch, jobs, database("development_cable"), database("development") ], output.lines.map(&:strip)
+    expected = [ @scratch, jobs, database("development_cable"), database("development") ]
+    output = run_ok(@linked, COMMAND, "--roles=primary,queue", "runner", code, "archive", env:)
+    assert_equal expected, output.lines.map(&:strip)
+
+    allow_native("primary", "queue")
+    env["PRIMARY_DATABASE_URL"] = "#{@url}?password=secret-marker"
+    output = run_ok(@linked, "runner", code, "archive", script: "bin/rails", env:)
+    refute_includes output, "secret-marker"
+    assert_equal [ "Railtree: database URL overrides active for primary, queue", *expected ], output.lines.map(&:strip)
+    assert_equal database("development"), run_ok(@linked, "runner", CURRENT, script: "bin/rails").strip
     refute File.exist?(@events)
     refute File.exist?(@store.setup_marker_path)
+  end
+
+  def test_native_notice_goes_to_stderr_even_with_ruby_warnings_disabled
+    allow_native("primary")
+    env = { "DATABASE_URL" => "#{@url}?password=secret-marker", "RUBYOPT" => "-W0" }
+    script = '$stdout.reopen("runner-output", "w"); load "bin/rails"'
+    notice = run_ok(@linked, script, "runner", CURRENT, script: "-e", env:)
+    assert_equal @scratch, File.read(File.join(@linked, "runner-output")).strip
+    assert_equal "Railtree: database URL overrides active for primary\n", notice
+  end
+
+  def test_bundler_children_do_not_restore_consumed_urls
+    allow_native("primary", "queue")
+    create(database("development"))
+    create(database("development_queue"))
+    env = { "PRIMARY_DATABASE_URL" => @url, "DATABASE_URL" => "postgresql:///ignored",
+      "QUEUE_DATABASE_URL" => @url, "UNUSED_DATABASE_URL" => "untouched" }
+    code = <<~'APP'
+      gemfile = Bundler.default_gemfile.to_s
+      child = <<~'CHILD'
+        abort unless ENV.fetch("UNUSED_DATABASE_URL") == "untouched"
+        puts ActiveRecord::Base.connection.current_database
+        ActiveRecord::Base.establish_connection(:queue)
+        puts ActiveRecord::Base.connection.current_database
+      CHILD
+      %i[with_unbundled_env with_original_env].each do |method|
+        Bundler.public_send(method) do
+          system({ "BUNDLE_GEMFILE" => gemfile }, "bin/rails", "runner", child, exception: true)
+        end
+      end
+      puts ActiveRecord::Base.connection.current_database
+    APP
+    expected = [ database("development"), database("development_queue") ] * 2 + [ @scratch ]
+    native = run_ok(@linked, "runner", code, script: "bin/rails", env:)
+    assert_equal [ "Railtree: database URL overrides active for primary, queue", *expected ], native.lines.map(&:strip)
+    explicit = run_ok(@linked, COMMAND, "--roles=primary,queue", "runner", code, env:)
+    assert_equal expected, explicit.lines.map(&:strip)
+  end
+
+  def test_frozen_bundler_snapshot_rejects_an_override_before_running_code
+    allow_native("primary")
+    script = 'Bundler::ORIGINAL_ENV.freeze; load "bin/rails"'
+    reject(/Cannot clear database URLs from Bundler/, @linked, script, "runner", CURRENT, script: "-e",
+      env: { "DATABASE_URL" => "#{@url}?password=secret-marker" })
+  end
+
+  def test_native_command_with_symlinked_railties
+    allow_native("primary")
+    File.symlink(Gem.loaded_specs.fetch("railties").full_gem_path, File.join(@linked, "railties"))
+    script = <<~'RUBY'
+      root = File.expand_path("railties")
+      Gem.loaded_specs.fetch("railties").define_singleton_method(:full_gem_path) { root }
+      load "bin/rails"
+    RUBY
+    output = run_ok(@linked, script, "runner", CURRENT, script: "-e", env: @env)
+    assert_equal @scratch, output.lines.last.strip
+    reject(/Worktree database/, @linked, script, "routes", script: "-e")
+    File.unlink(File.join(@linked, "railties"))
+    reject(/Worktree database/, @linked, script, "runner", CURRENT, script: "-e")
   end
 
   def test_console_dbconsole_and_test_runner
@@ -121,6 +189,90 @@ class DatabaseUrlsTest < Minitest::Test
       env: { "DATABASE_URL" => "postgresql:///?username=rw_test&password=secret-marker&host=#{@socket}" }).strip
   end
 
+  def test_native_overrides_are_unavailable_to_other_rails_commands
+    allow_native("primary")
+    reject(/Worktree database/, @linked, "routes", script: "bin/rails")
+    FileUtils.mkdir_p(File.join(@linked, "test"))
+    File.write(File.join(@linked, "test/boot_test.rb"), "require_relative '../config/environment'\n")
+    reject(/Worktree database/, @linked, "test", "test/boot_test.rb", script: "bin/rails")
+  end
+
+  def test_native_console_dbconsole_and_aliases
+    allow_native("primary", "queue")
+    %w[console c].each do |command|
+      output = run_ok(@linked, command, script: "bin/rails", env: @env.merge("TERM" => "dumb"),
+        stdin_data: "#{CURRENT}\nexit\n")
+      assert_includes output, @scratch
+    end
+    %w[dbconsole db].each do |command|
+      output = run_ok(@linked, command, "--database=queue", script: "bin/rails",
+        env: { "QUEUE_DATABASE_URL" => @url }, stdin_data: "SELECT current_database();\n")
+      assert_includes output, @scratch
+    end
+    output = run_ok(@linked, "r", "-e", "test", <<~'APP', script: "bin/rails", env: @env)
+      abort unless Rails.env.test?
+      abort unless ActiveRecord::Base.configurations.configs_for(env_name: "test").empty?
+      abort unless ActiveRecord::Base.configurations.configs_for(env_name: "development").size == 3
+      puts ActiveRecord::Base.connection.current_database
+    APP
+    assert_equal @scratch, output.lines.last.strip
+  end
+
+  def test_native_overrides_require_the_role_and_a_developer_command
+    allow_native("primary")
+    create(database("development"))
+    runner = [ @linked, "runner", CURRENT ]
+    queue = { "QUEUE_DATABASE_URL" => @url }
+    reject(/Worktree database/, *runner, script: "bin/rails", env: @env.merge(queue))
+    %w[RAILTREE_SETUP RAILTREE_MANAGEMENT].each do |key|
+      reject(/Worktree database/, *runner, script: "bin/rails", env: @env.merge(key => "1"))
+    end
+    # A script argument or a loaded command class does not authorize an override.
+    boot = 'require "rails/command"; require "rails/commands/runner/runner_command"; require_relative "config/environment"'
+    reject(/Worktree database/, @linked, boot, "runner", script: "-e")
+
+    # Explicit exec never acquires extra roles from the native allowlist.
+    reject(/Worktree database/, @linked, COMMAND, "--roles=queue", "runner", CURRENT, env: @env.merge(queue))
+    code = 'ActiveRecord::Base.establish_connection(:queue); ' + CURRENT
+    assert_equal @scratch, run_ok(@linked, COMMAND, "--roles=queue", "runner", code, env: queue).strip
+    write_config(@main, "name" => @app, "database" => { "url_overrides" => [ "primary" ] })
+    assert_equal @scratch, run_ok(@main, "runner", CURRENT, script: "bin/rails", env: @env).strip
+    production = @env.merge("SECRET_KEY_BASE" => SecureRandom.hex(64))
+    assert_equal @scratch, run_ok(@linked, "runner", "-e", "production", CURRENT, script: "bin/rails", env: production).strip
+    write_config(@linked, "name" => @app, "database" => false)
+    assert_equal @scratch, run_ok(@linked, "runner", CURRENT, script: "bin/rails", env: @env).strip
+  end
+
+  def test_custom_setup_cannot_enable_native_overrides_in_a_child_runner
+    write_config(@linked, "name" => @app, "database" => { "url_overrides" => [ "primary" ] },
+      "setup" => { "command" => [ "bin/custom" ] })
+    path = File.join(@linked, "bin/custom")
+    File.write(path, <<~RUBY)
+      #!#{RbConfig.ruby}
+      ENV["DATABASE_URL"] = #{@url.inspect}
+      exec "bin/rails", "runner", "abort 'runner reached'"
+    RUBY
+    FileUtils.chmod(0o755, path)
+    reject(/Worktree database/, @linked, "setup", env: {})
+    refute File.exist?(@store.setup_marker_path)
+  end
+
+  def test_native_overrides_preserve_url_validation_and_connection_only_settings
+    allow_native("primary", "queue", "cable")
+    create(database("development"))
+    runner = [ @linked, "runner", CURRENT ]
+    env = @env.merge("PRIMARY_DATABASE_URL" => "postgresql:///?username=rw_test&host=#{@socket}")
+    assert_equal database("development"), run_ok(*runner, script: "bin/rails", env:).strip
+    reject(/Invalid database URL/, *runner, script: "bin/rails",
+      env: { "DATABASE_URL" => "postgresql://user:secret-marker@bad host/db" })
+    reject(/configured adapter/, *runner, script: "bin/rails", env: { "DATABASE_URL" => "mysql2:///other" })
+    reject(/exceeds 63 bytes/, *runner, script: "bin/rails", env: { "DATABASE_URL" => "postgresql:///#{'x' * 62}%C3%A9" })
+    reject(/enables database tasks/, *runner, script: "bin/rails", env: { "QUEUE_DATABASE_URL" => "#{@url}?database_tasks=true" })
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("cable:", "cable:\n    replica: true"))
+    reject(/replica protection/, *runner, script: "bin/rails", env: { "CABLE_DATABASE_URL" => "#{@url}?replica=false" })
+  end
+
   def test_postgresql_override_checks_the_decoded_name_before_connecting
     name = @app.ljust(63, "x")
     create(name, token: "original")
@@ -169,6 +321,7 @@ class DatabaseUrlsTest < Minitest::Test
   end
 
   def test_rails_and_rake_tasks_fail_before_modifying_any_database
+    allow_native("primary", "queue")
     create(database("development"), token: "local")
     create(database("test"), "test", token: "test")
     File.write(File.join(@linked, "db/seeds.rb"), 'Resource.update_all(token: "seeded")')
@@ -196,10 +349,11 @@ class DatabaseUrlsTest < Minitest::Test
   end
 
   def test_no_management_in_the_overridden_process_even_for_a_secondary_role
+    allow_native("queue")
     original = snapshot
     env = { "QUEUE_DATABASE_URL" => @url }
     command = [ @linked, COMMAND, "--roles=queue", "runner" ]
-    run_ok(*command, <<~'APP', env:)
+    operations = <<~'APP'
       require "railtree/database_cloner"
       require "railtree/seeded_template"
       [
@@ -216,13 +370,17 @@ class DatabaseUrlsTest < Minitest::Test
         raise unless error.message.include?("disabled with database URL overrides")
       end
     APP
+    run_ok(*command, operations, env:)
+    run_ok(@linked, "runner", operations, script: "bin/rails", env:)
     FileUtils.mkdir_p(File.join(@linked, "config/initializers"))
     File.write(File.join(@linked, "config/initializers/prepare.rb"), "Rails.application.load_tasks\nRake::Task['db:prepare'].invoke")
     reject(/disabled with database URL overrides/, *command, CURRENT, env:)
+    reject(/disabled with database URL overrides/, @linked, "runner", CURRENT, script: "bin/rails", env:)
     assert_equal original, snapshot
   end
 
   def test_setup_archive_and_prune_reject_target_urls_before_callbacks_or_registration
+    allow_native("primary", "queue")
     create(database("development"), token: "local")
     create(database("development", nil), token: "main")
     register_linked
@@ -255,6 +413,10 @@ class DatabaseUrlsTest < Minitest::Test
   end
 
   private
+    def allow_native(*roles)
+      write_config(@linked, "name" => @app, "database" => { "prune" => true, "url_overrides" => roles })
+    end
+
     def snapshot
       inventory = @admin.exec("SELECT datname, oid, datallowconn FROM pg_database ORDER BY datname").values
       records = [ @scratch, database("development"), database("development", nil), database("test") ].intersection(names).to_h do |name|
