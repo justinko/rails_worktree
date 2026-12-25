@@ -372,9 +372,12 @@ remote services, secondary mirrors, unrelated files, and caches. Allow space for
 copy even on filesystems that support copy-on-write. Set
 `database.clone.copy_uploads: false` to handle uploads yourself.
 
-Setup warns about missing source files. It stops on copy errors, symlinks,
-disk roots outside the app, or conflicting destination files. Move conflicting
-files aside before retrying. Existing identical uploads are preserved.
+If neither checkout has the file, setup warns and continues. If only the
+worktree has it, Railtree keeps it only when its size and checksum match the
+blob record. A missing checksum in this case stops setup. Copy errors, symlinks,
+disk roots outside the app, and conflicting files also stop setup. Move
+conflicting files aside before retrying.
+
 Rerunning setup keeps an existing database and skips copying. On
 `bin/worktree reset`, Railtree checks the prepared temporary clone for upload
 conflicts before dropping any checkout databases. It then fills in missing

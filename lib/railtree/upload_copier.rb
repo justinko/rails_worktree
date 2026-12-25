@@ -15,14 +15,14 @@ module Railtree
     end
 
     def validate!(connection)
-      each_upload(connection) { |source, target| check_file(source, target) }
+      each_upload(connection, &method(:check_file))
     end
 
     def copy!(connection)
       @existing = @missing = 0
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      each_upload(connection) do |source, target|
-        original = check_file(source, target)
+      each_upload(connection) do |source, target, byte_size, checksum|
+        original = check_file(source, target, byte_size, checksum)
         next unless original
 
         stage(source, target, original)
@@ -59,9 +59,19 @@ module Railtree
           current.mtime == original.mtime && current.size == original.size
       end
 
+      # Loading Blob runs the engine's service initializer, including every
+      # secondary of a default Mirror. Use Rails naming until the app loads it.
+      def blob_table
+        return ActiveStorage::Blob.table_name unless ActiveStorage.autoload?(:Blob)
+
+        record = ActiveStorage::Record
+        name = record.pluralize_table_names ? "blob".pluralize : "blob"
+        "#{record.full_table_name_prefix}#{name}#{record.full_table_name_suffix}"
+      end
+
       def each_upload(connection)
         return unless defined?(ActiveStorage::Blob)
-        table = ActiveStorage::Blob.table_name
+        table = blob_table
         return unless connection.table_exists?(table)
         quoted_table = connection.quote_table_name(table)
         quoted_pk = connection.quote_column_name(connection.primary_key(table) || "id")
@@ -69,11 +79,11 @@ module Railtree
         last_id = nil
         loop do
           rows = connection.select_rows(<<~SQL)
-            SELECT #{quoted_pk}, key, service_name FROM #{quoted_table}
+            SELECT #{quoted_pk}, key, service_name, byte_size, checksum FROM #{quoted_table}
             #{"WHERE #{quoted_pk} > #{connection.quote(last_id)}" if last_id}
             ORDER BY #{quoted_pk} LIMIT #{BATCH_SIZE}
           SQL
-          rows.each do |_, key, name|
+          rows.each do |_, key, name, byte_size, checksum|
             disk = @disks.fetch(name) { @disks[name] = local_disk(name) }
             next unless disk
 
@@ -85,7 +95,7 @@ module Railtree
               raise Error, "Invalid local upload path"
             end
             source = File.join(@main, target.delete_prefix(@tree.root))
-            yield source, target
+            yield source, target, byte_size, checksum
           end
           break if rows.size < BATCH_SIZE
           last_id = rows.last.first
@@ -94,19 +104,34 @@ module Railtree
         raise Error, "Cannot copy local uploads: #{error.message}"
       end
 
+      def service_configurations
+        configured = Rails.application.config.active_storage.service_configurations
+        return configured if configured
+
+        file = Rails.root.join("config/storage/#{Rails.env}.yml")
+        file = Rails.root.join("config/storage.yml") unless file.exist?
+        raise Error, "Missing Active Storage configuration in #{file}" unless file.exist?
+
+        ActiveSupport::ConfigurationFile.parse(file) || {}
+      end
+
+      def service_type(name)
+        @settings.dig(name, "service").to_s.camelize
+      end
+
       def local_disk(name)
         # Mirrors read from their primary. Fetching the mirror itself would
         # instantiate all its destinations, including remote services.
-        @settings ||= (Rails.application.config.active_storage.service_configurations || {}).with_indifferent_access
+        @settings ||= service_configurations.with_indifferent_access
         visited = []
-        while @settings.dig(name, "service") == "Mirror"
+        while service_type(name) == "Mirror"
           raise Error, "Circular Active Storage mirror #{name}" if visited.include?(name)
           visited << name
           name = @settings.dig(name, "primary")
         end
-        return unless @settings.dig(name, "service") == "Disk"
+        return unless service_type(name) == "Disk"
 
-        disk = ActiveStorage::Blob.services.fetch(name)
+        disk = ActiveStorage::Service.configure(name, @settings)
         @main ||= @tree.main_root
         unless @main && File.realpath(@main) == @main && @main != @tree.root
           raise Error, "Cannot locate the main checkout for uploads. Set database.clone.copy_uploads: false to skip."
@@ -122,21 +147,28 @@ module Railtree
         disk
       end
 
-      def check_file(source, target)
+      def check_file(source, target, byte_size, checksum)
         original = file_stat(@main, source)
         existing = file_stat(@tree.root, target, check_writable: true)
-        if !original
-          @missing += 1
-        elsif existing
-          unless existing.nlink == 1 && FileUtils.compare_file(source, target)
-            raise Error, "Refusing to overwrite conflicting local upload #{target}"
+        if existing
+          identical = existing.nlink == 1 &&
+            (original ? FileUtils.compare_file(source, target) : matches_blob?(target, existing, byte_size, checksum))
+          unless identical
+            raise Error, "Refusing conflicting local upload #{target}"
           end
           @existing += 1
+        elsif !original
+          @missing += 1
         else
           raise Error, "Cannot read local upload #{source}" unless File.readable?(source)
           return original
         end
         nil
+      end
+
+      def matches_blob?(target, existing, byte_size, checksum)
+        existing.size == byte_size && checksum.present? &&
+          ActiveStorage.checksum_implementation.file(target).base64digest == checksum
       end
 
       # Walk from the checkout root, including the app directory in a monorepo.

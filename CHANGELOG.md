@@ -33,8 +33,9 @@
 ### Improvements
 
 - Copy checkout-local Active Storage uploads when cloning the PostgreSQL development
-  primary. Set `database.clone.copy_uploads: false` to skip the copy. Missing files
-  produce a warning and conflicting files stop setup.
+  primary. Set `database.clone.copy_uploads: false` to skip the copy. If the source
+  file is missing, an existing upload must match the blob's size and checksum.
+  Conflicts stop setup before reset drops any databases.
 - Extract `Railtree::Adapters::PostgreSQL` using a dedicated isolated
   `ActiveRecord::ConnectionAdapters::ConnectionHandler` for maintenance and
   verification queries. Cleanup releases idle target connections before checking for

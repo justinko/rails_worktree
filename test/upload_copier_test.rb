@@ -1,4 +1,5 @@
 require "test_helper"
+require "digest/md5"
 require "railtree/registry"
 require_relative "support/postgresql"
 
@@ -12,7 +13,7 @@ class UploadCopierTest < Minitest::Test
     @target = database("development")
     create(@source, token: "main")
     connection(@source) do |db|
-      db.exec("CREATE TABLE active_storage_blobs (id bigserial PRIMARY KEY, key text UNIQUE, service_name text)")
+      db.exec("CREATE TABLE active_storage_blobs (id bigserial PRIMARY KEY, key text UNIQUE, service_name text, byte_size bigint, checksum text)")
     end
     configure(@linked)
   end
@@ -104,7 +105,78 @@ class UploadCopierTest < Minitest::Test
     assert_empty names.grep(/\Arailtree_clone_/)
   end
 
+  def test_reset_requires_verified_contents_when_only_the_destination_exists
+    add_upload("aaaa", "cover")
+    run_ok(@linked, "setup")
+    File.unlink(path(@main, "aaaa"))
+    file = path(@linked, "aaaa")
+    snapshot = -> { @admin.exec("SELECT datname, oid FROM pg_database ORDER BY datname").values }
+    before = snapshot.call
+    [ "unrelated content", "wrong" ].each do |contents|
+      File.write(file, contents)
+      output, status = run_app(@linked, "reset")
+      refute status.success?, output
+      assert_includes output, "conflicting local upload"
+      assert_equal before, snapshot.call
+      assert_equal contents, File.read(file)
+    end
+
+    File.write(file, "cover")
+    assert_includes run_ok(@linked, "reset"), "Skipped 1 identical local upload"
+    assert_equal "cover", File.read(file)
+  end
+
+  def test_missing_source_cannot_authorize_a_destination_without_a_checksum
+    add_upload("aaaa", "cover")
+    connection(@source) { |db| db.exec("UPDATE active_storage_blobs SET checksum = NULL") }
+    file = path(@linked, "aaaa")
+    FileUtils.mkdir_p(File.dirname(file))
+    File.rename(path(@main, "aaaa"), file)
+    assert_refused("conflicting local upload")
+    assert_equal "cover", File.read(file)
+  end
+
+  def test_no_blob_table_needs_no_storage_configuration
+    connection(@source) { |db| db.exec("DROP TABLE active_storage_blobs") }
+    File.unlink(File.join(@linked, "config/storage.yml"))
+    assert_includes run_ok(@linked, "setup"), "Copied #{@source}"
+  end
+
+  def test_lazy_blob_uses_the_configured_prefix_and_inline_services
+    add_upload("aaaa", "prefixed")
+    connection(@source) { |db| db.exec("ALTER TABLE active_storage_blobs RENAME TO shop_blobs") }
+    File.unlink(File.join(@linked, "config/storage.yml"))
+    initializer(<<~'RUBY')
+      def ActiveStorage.table_name_prefix = "shop_"
+      Rails.application.config.active_storage.service_configurations = {
+        local: { service: "Disk", root: Rails.root.join("storage") }
+      }
+    RUBY
+    assert_includes run_ok(@linked, "setup"), "Copied 1 local upload"
+    assert_equal "prefixed", File.read(path(@linked, "aaaa"))
+  end
+
+  def test_lowercase_disk_and_mirror_use_environment_configuration
+    add_upload("aaaa", "direct")
+    add_upload("bbbb", "mirrored")
+    connection(@source) { |db| db.exec("UPDATE active_storage_blobs SET service_name = 'backup' WHERE key = 'bbbb'") }
+    FileUtils.mkdir_p(File.join(@linked, "config/storage"))
+    File.write(File.join(@linked, "config/storage/development.yml"), <<~YAML)
+      local:
+        service: disk
+        root: <%= Rails.root.join("storage") %>
+      backup:
+        service: mirror
+        primary: local
+        mirrors: []
+    YAML
+    assert_includes run_ok(@linked, "setup"), "Copied 2 local uploads"
+    assert_equal "direct", File.read(path(@linked, "aaaa"))
+    assert_equal "mirrored", File.read(path(@linked, "bbbb"))
+  end
+
   def test_mirrors_only_copy_the_download_primary_without_loading_remote_services
+    initializer("Rails.application.config.active_storage.service = :local_mirror")
     add_upload("aaaa", "local")
     add_upload("bbbb", "secondary", service: "covers")
     File.open(File.join(@linked, "config/storage.yml"), "a") do |file|
@@ -277,7 +349,8 @@ class UploadCopierTest < Minitest::Test
 
     def add_upload(key, contents, service: "local", root: @main)
       connection(@source) do |db|
-        db.exec_params("INSERT INTO active_storage_blobs (key, service_name) VALUES ($1, $2)", [ key, service ])
+        db.exec_params("INSERT INTO active_storage_blobs (key, service_name, byte_size, checksum) VALUES ($1, $2, $3, $4)",
+          [ key, service, contents.bytesize, Digest::MD5.base64digest(contents) ])
       end
       file = path(root, key, service)
       FileUtils.mkdir_p(File.dirname(file))
