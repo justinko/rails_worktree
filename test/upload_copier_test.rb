@@ -29,7 +29,7 @@ class UploadCopierTest < Minitest::Test
     end
     add_upload("dddd", "last")
     initializer(<<~RUBY)
-      Rails.application.config.railtree.prepare_primary_clone = ->(db) {
+      Rails.application.config.railtree.prepare_primary_clone = ->(db, _target) {
         db.execute("DELETE FROM active_storage_blobs WHERE key = 'cccc'")
       }
     RUBY
@@ -71,11 +71,31 @@ class UploadCopierTest < Minitest::Test
     assert_equal saved.ino, File.stat(path(@linked, "bbbb")).ino
   end
 
+  def test_reused_path_keeps_previous_database_when_upload_validation_fails
+    register_linked
+    create(@target, token: "previous")
+    add_upload("aaaa", "main file")
+    remove_linked
+    git(@main, "worktree", "add", "--detach", @linked)
+    write_app(@linked)
+    configure(@linked)
+    write_config(@linked, "name" => @app, "database" => { "strategy" => "clone", "prune" => true })
+    file = path(@linked, "aaaa")
+    FileUtils.mkdir_p(File.dirname(file))
+    File.write(file, "local file")
+    output, status = run_app(@linked, "reset")
+    refute status.success?, output
+    assert_includes output, "conflicting local upload"
+    assert_equal "local file", File.read(file)
+    assert_equal "previous", connection(@target) { |db| db.exec("SELECT token FROM resources").getvalue(0, 0) }
+    assert_empty names.grep(/\Arailtree_clone_/)
+  end
+
   def test_reset_checks_the_prepared_clone_before_cleanup_and_publishes_it_once
     add_upload("aaaa", "cover", service: "covers")
     connection(@source) { |db| db.exec("UPDATE active_storage_blobs SET service_name = 'local'") }
     initializer(<<~'RUBY')
-      Rails.application.config.railtree.prepare_primary_clone = ->(db) {
+      Rails.application.config.railtree.prepare_primary_clone = ->(db, _target) {
         File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts db.current_database }
         db.execute("UPDATE active_storage_blobs SET service_name = 'covers'")
       }
@@ -194,7 +214,10 @@ class UploadCopierTest < Minitest::Test
     connection(@source) do |db|
       db.exec("UPDATE active_storage_blobs SET service_name = CASE key WHEN 'aaaa' THEN 'local_mirror' ELSE 'remote_mirror' END")
     end
-    assert_includes run_ok(@linked, "setup"), "Copied 1 local upload"
+    output = run_ok(@linked, "setup")
+    assert_includes output, "Copied 1 local upload"
+    assert_includes output, "may still be shared"
+    assert_includes output, "secondary mirrors"
     assert_equal "local", File.read(path(@linked, "aaaa"))
     refute File.exist?(path(@linked, "bbbb", "covers"))
   end
@@ -282,11 +305,30 @@ class UploadCopierTest < Minitest::Test
     end
   end
 
+  def test_interrupt_during_publication_keeps_uploads_for_the_published_database
+    add_upload("bbbb", "new file")
+    initializer(<<~'RUBY')
+      require "railtree/postgresql/client"
+      module InterruptPublication
+        def rename_database(...)
+          super
+          Thread.current.raise(Interrupt)
+        end
+      end
+      Railtree::PostgreSQL::Client.prepend(InterruptPublication)
+    RUBY
+    output, status = run_app(@linked, "setup")
+    refute status.success?, output
+    assert_includes names, @target
+    assert_equal "new file", File.read(path(@linked, "bbbb"))
+    assert_empty names.grep(/\Arailtree_clone_/)
+  end
+
   def test_failed_database_publication_removes_copied_files
     add_upload("bbbb", "new file")
     initializer(<<~'RUBY')
-      require "railtree/adapters/postgresql"
-      class Railtree::Adapters::PostgreSQL
+      require "railtree/postgresql/client"
+      class Railtree::PostgreSQL::Client
         def rename_database(*)
           raise "failed after file copy" if Rails.root.join("storage/bb/bb/bbbb").file?
         end

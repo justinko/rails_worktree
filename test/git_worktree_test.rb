@@ -126,6 +126,14 @@ class GitWorktreeTest < Minitest::Test
     assert_equal "missing-key", File.readlink(destination)
   end
 
+  def test_linking_cannot_escape_or_share_mutable_state
+    worktree = GitWorktree.new(@linked)
+    File.symlink(@main, File.join(@linked, "config"))
+    %w[../file /file .git/info tmp/cache storage/data log/test db/app.sqlite3 config/master.key].each do |path|
+      assert_raises(Railtree::Error) { worktree.link_file(path) }
+    end
+  end
+
   def test_a_missing_source_does_not_create_a_link
     refute GitWorktree.new(@linked).link_file("config/master.key")
     refute File.symlink?(File.join(@linked, "config/master.key"))
@@ -143,9 +151,9 @@ class GitWorktreeTest < Minitest::Test
   end
 
   def test_service_names_replace_underscores_for_hostnames
-    config = Railtree::Config.new(@main, "name" => "book_market")
+    config = Railtree::Config.new("name" => "book_market")
     assert_equal "book-market", config.service_name(GitWorktree.new(@main))
-    assert_equal "book_market_development", config.database("development")
+    assert_equal "book_market_development", config.database_name("development")
   end
 
   def test_nested_rails_app_uses_checkout_identity_and_links_the_corresponding_main_app

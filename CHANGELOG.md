@@ -2,22 +2,35 @@
 
 ## Unreleased
 
+### Worktree isolation
+
+- Use distinct localhost subdomains for linked worktrees and support named
+  service ports. Scope Redis caches, Redis-backed Action Cable channels,
+  Active Job queues and `Railtree.namespace` keys by app, checkout and
+  environment by default. Subscribe workers using `Railtree.queue_name`.
+- Restrict setup to development and test, servers to development and resets to
+  linked development. Track checkout ownership without enabling automatic
+  deletion. Use `bin/worktree adopt IDENTITY` only after reviewing old data.
+- Add `bin/worktree doctor [--json] [--strict]`, optional provisioning and
+  shared storage warnings. Both `prepare_primary_clone` and `before_database_drop`
+  now receive `(connection, target)`.
+
 ### Breaking changes (v1.0 redesign)
 
 - Rename `config/worktree.yml` to `config/railtree.yml` with a strictly validated
-  nested schema (`name`, `server`, `setup`, `database`, `database.clone`,
+  nested schema (`name`, `server`, `isolation`, `setup`, `database`, `database.clone`,
   `database.seeded`). Unknown keys now raise `Railtree::Error`.
 - Replace mixed `bin/worktree` flags and colon commands with an `OptionParser`-backed
   subcommand CLI (`up`, `setup`, `server`, `reset`, `prune [--dry-run]`, `archive`,
-  `template status|refresh|remove`, `exec`, `info [--json]`, `hook [claude]`,
+  `template status|refresh|remove`, `exec`, `info [--json]`, `hook`,
   `version`, `help`). Unknown commands and flags fail loudly with a non-zero exit.
 - Replace `Railtree::Server.port` with `Railtree.port` and `Railtree::Setup.marker_path`
   with `Railtree::StateStore#setup_marker_path`. Remove the standalone `railtree:prepare`
   and `railtree:reset` tasks. Use `bin/worktree setup` and `bin/worktree reset`.
 - Move all on-disk state under `<common_dir>/railtree/<app>/` and
-  `<git_dir>/railtree/<app>/` using versioned JSON (`version: 2`). Remove the
-  `clone-v2:` UUID-prefix compatibility hack and legacy `railtree-seeded-v1:`
-  PostgreSQL comment parser in favor of structured JSON database comments.
+  `<git_dir>/railtree/<app>/` using a unified versioned `registry.json` (`version: 1`)
+  and `checkout.json`. Remove the `clone-v2:` UUID-prefix compatibility hack and legacy
+  `railtree-seeded-v1:` PostgreSQL comment parser in favor of structured JSON database comments.
 - Auto-discover managed development roles from `config/database.yml` during
   PostgreSQL setup and registration, removing the redundant `databases:` config list.
 - Separate `setup.seed` (per-checkout `db:seed`) from `database.seeded.seed_file`
@@ -36,16 +49,15 @@
   primary. Set `database.clone.copy_uploads: false` to skip the copy. If the source
   file is missing, an existing upload must match the blob's size and checksum.
   Conflicts stop setup before reset drops any databases.
-- Extract `Railtree::Adapters::PostgreSQL` using a dedicated isolated
-  `ActiveRecord::ConnectionAdapters::ConnectionHandler` for maintenance and
-  verification queries. Cleanup releases idle target connections before checking for
-  other clients and switches `ActiveRecord::Base` only for application callbacks.
+- Extract `Railtree::PostgreSQL::Client` (and cohesive `Railtree::PostgreSQL::*`
+  collaborators) using a dedicated isolated `ActiveRecord::ConnectionAdapters::ConnectionHandler`
+  for maintenance and verification queries. Cleanup releases idle target connections before
+  checking for other clients and switches `ActiveRecord::Base` only for application callbacks.
 - Consolidate development worktree setup into a single Rails boot (`railtree:setup` /
   `railtree:pre_setup`) and track newly created empty databases via PostgreSQL OID diffs.
 - Detect Git worktrees in pure Ruby by reading `.git` and `commondir` directly,
   avoiding a `git rev-parse` subprocess spawn on every development and test Rails boot.
-- Support optional `(connection)` argument in `config.railtree.before_database_drop`,
-  `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
+- Support `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
   `bin/worktree info [--json]`.
 - Add `Railtree.linked?`, `Railtree.namespace(key, separator: "_")`, and
   `Railtree.port(service = nil, root: nil)` (with deterministic secondary service

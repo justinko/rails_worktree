@@ -4,8 +4,8 @@ module Railtree
 
     INSTALLATION = "Portless is enabled for this app. Install Node.js 24+ and run npm install -g portless."
 
-    def self.url(name)
-      url = ENV["PORTLESS_URL"]
+    def self.url(name, environment: ENV)
+      url = environment["PORTLESS_URL"]
       return url unless url.nil? || url.empty?
 
       output = IO.popen([ "portless", "get", name, "--no-worktree" ], &:read)
@@ -16,8 +16,8 @@ module Railtree
       raise Error, INSTALLATION
     end
 
-    def self.run(name, *command)
-      exec "portless", name, *command
+    def self.run(name, *command, environment: {})
+      exec environment, "portless", name, *command
     rescue Errno::ENOENT
       raise Error, INSTALLATION
     end

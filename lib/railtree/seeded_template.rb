@@ -2,26 +2,31 @@ require "digest"
 require "fileutils"
 require "securerandom"
 require_relative "core"
-require_relative "databases"
-require_relative "adapters/postgresql"
-require_relative "template_fingerprint"
+require_relative "postgresql/workflow"
+require_relative "postgresql/client"
+require_relative "postgresql/copy_guard"
+require_relative "postgresql/template_catalog"
+require_relative "postgresql/template_fingerprint"
 
 module Railtree
   # Sealed development primaries shared by fingerprint across linked checkouts.
   class SeededTemplate
-    def self.prepare!(primary:, destination:, name:, seed_dependencies: [], template_max_age: nil,
+    Context = Data.define(:managed, :tree, :store, :target, :role, :db_config, :client, :catalog, :slots)
+    BuildPlan = Data.define(:version, :schema_file, :digest, :entries, :match, :state, :slot_name, :previous, :usage)
+
+    def self.prepare!(primary:, destination:, name:, dependencies: [], max_age: nil,
       cache_size: Config::DEFAULT_CACHE_SIZE, seed_file: nil, artifacts: nil)
       unless primary&.env_name == "development" && primary.name == "primary" && destination
         raise Error, "Pass the development primary and its expected isolated destination"
       end
       seeded = {
-        "dependencies" => seed_dependencies,
+        "dependencies" => dependencies,
         "cache_size" => cache_size
       }
-      seeded["max_age"] = template_max_age unless template_max_age.nil?
+      seeded["max_age"] = max_age unless max_age.nil?
       seeded["seed_file"] = seed_file unless seed_file.nil?
-      config = Config.new(Rails.root.to_s, "name" => name, "database" => { "strategy" => "seeded", "seeded" => seeded })
-      new(config, artifacts:).run(primary:, destination:)
+      config = Config.new("name" => name, "database" => { "strategy" => "seeded", "seeded" => seeded })
+      new(config, artifacts:).setup(primary:, destination:)
     end
 
     def initialize(config = Railtree.config, artifacts: nil)
@@ -29,47 +34,78 @@ module Railtree
       @artifacts = artifacts
     end
 
-    def run(operation = nil, primary: nil, destination: nil)
-      DatabaseUrls.require_isolation!
-      raise Error, "Seeded templates require a linked development checkout" unless Rails.env.development? && Railtree.current
-      raise Error, "Expected database.strategy: seeded" unless @settings.database_strategy == "seeded"
-      raise Error, "Unknown template operation" unless [ nil, "validate", "status", "refresh", "remove" ].include?(operation)
-      @managed = primary.nil?
-      @tree = Railtree.current
-      @store = StateStore.new(@tree, @settings)
-      @target = @managed ? Railtree.database("development") : destination
-      @role = validate_primary!(primary, operation)
-      @config = @role.configuration_hash
-      @adapter = Adapters::PostgreSQL.new(@config)
-      key = Digest::SHA256.hexdigest(File.join(@tree.common_dir, @settings.name))[0, 24]
-      base = "railtree_template_#{key}"
-      # Other branches may have populated slots beyond this branch's limit.
-      @slots = (1..Config::MAX_CACHE_SIZE).map { |i| i == 1 ? base : "#{base}_#{i}" }
-      @store.with_lock(@store.template_lock_path, "Cannot lock template") do
-        prepare(operation)
-      end
+    def setup(primary: nil, destination: nil)
+      execute(:setup, primary:, destination:)
+    end
+
+    def validate
+      execute(:validate)
+    end
+
+    def status
+      execute(:status)
+    end
+
+    def refresh
+      execute(:refresh)
+    end
+
+    def remove
+      execute(:remove)
     end
 
     private
-      def validate_primary!(primary, operation)
+      def seeded_config
+        @settings.database.seeded
+      end
+
+      def execute(operation, primary: nil, destination: nil)
+        DatabaseUrls.require_isolation!
+        raise Error, "Seeded templates require a linked development checkout" unless Rails.env.development? && Railtree.current
+        raise Error, "Expected database.strategy: seeded" unless @settings.database.seeded?
+
+        context = build_context(operation, primary:, destination:)
+        context.store.with_lock(context.store.template_lock_path, "Cannot lock template") do
+          dispatch(operation, context)
+        end
+      end
+
+      def build_context(operation, primary:, destination:)
+        managed = primary.nil?
+        tree = Railtree.current
+        store = StateStore.new(tree, @settings)
+        target = managed ? Railtree.database("development") : destination
+        role = validate_primary!(primary, target, managed:, operation:)
+        db_config = role.configuration_hash
+        client = PostgreSQL::Client.new(db_config)
+        catalog = PostgreSQL::TemplateCatalog.new(client, artifacts: @artifacts)
+        key = Digest::SHA256.hexdigest(File.join(tree.common_dir, @settings.name))[0, 24]
+        base = "railtree_template_#{key}"
+        # Other branches may have populated slots beyond this branch's limit.
+        slots = (1..Config::MAX_CACHE_SIZE).map { |i| i == 1 ? base : "#{base}_#{i}" }.freeze
+
+        Context.new(managed:, tree:, store:, target:, role:, db_config:, client:, catalog:, slots:)
+      end
+
+      def validate_primary!(primary, target, managed:, operation:)
         configs = ActiveRecord::Base.configurations.configs_for(include_hidden: true)
         matches = configs.select { |db| db.env_name == "development" && db.name == "primary" }
         role = matches.first
         unless matches.one? && role.adapter == "postgresql" && role.database_tasks? && !role.replica? &&
-            @target.is_a?(String) && @target.match?(/\A[a-z0-9_]{1,63}\z/) && role.database == @target &&
-            !%w[postgres template0 template1].include?(@target) && !@target.start_with?("railtree_template_") &&
-            @target != @settings.database("development") && (@managed || primary.configuration_hash == role.configuration_hash)
+            target.is_a?(String) && target.match?(/\A[a-z0-9_]{1,63}\z/) && role.database == target &&
+            !%w[postgres template0 template1].include?(target) && !target.start_with?("railtree_template_") &&
+            target != @settings.database_name("development") && (managed || primary.configuration_hash == role.configuration_hash)
           raise Error, "Expected the isolated PostgreSQL development primary"
         end
-        if configs.any? { |db| db != role && db.database == @target }
-          raise Error, "Another configuration uses #{@target}"
+        if configs.any? { |db| db != role && db.database == target }
+          raise Error, "Another configuration uses #{target}"
         end
-        Adapters::PostgreSQL.local_endpoint(role.configuration_hash)
+        PostgreSQL::Client.local_endpoint(role.configuration_hash)
         options = Rails.application.config.try(:railtree)
-        if @managed && configs.any? { |db| db.env_name == "development" && db != role && db.database_tasks? && db.seeds? }
+        if managed && configs.any? { |db| db.env_name == "development" && db != role && db.database_tasks? && db.seeds? }
           raise Error, "Seeded templates require seeding only the development primary"
         end
-        if (!operation || operation == "validate") && options&.before_database_drop && !options.prepare_primary_clone &&
+        if %i[setup validate].include?(operation) && options&.before_database_drop && !options.prepare_primary_clone &&
             options.seeded_template_safe_to_copy != true
           raise Error, "Seeded copies with before_database_drop require prepare_primary_clone. " \
             "Set config.railtree.seeded_template_safe_to_copy = true only if seeds have no shared resource references."
@@ -77,40 +113,67 @@ module Railtree
         role
       end
 
-      def prepare(operation)
-        if @managed && @settings.prune? && !operation
-          @adapter.server = Databases.new(@tree.identity).register_setup
+      def dispatch(operation, context)
+        if context.managed && @settings.database.prune? && operation == :setup
+          context.client.server = PostgreSQL::Cleaner.new(context.tree.identity).register_setup
         end
-        entries = @adapter.connect("postgres") do |db|
-          if !operation && @adapter.database(db, @target)
-            puts "Keeping existing #{@target}"
+
+        version = nil
+        entries = context.client.connect("postgres") do |db|
+          if operation == :setup && context.client.database(db, context.target)
+            puts "Keeping existing #{context.target}"
             return
           end
-          return remove_all(db) if operation == "remove"
-          @version = db.select_value("SHOW server_version_num")
+          return remove_all(context, db) if operation == :remove
+
+          version = db.select_value("SHOW server_version_num")
           # PostgreSQL also accepts ordinary databases as the TEMPLATE source.
           # A seeded build must never inherit a checkout's private records.
-          if (template = @config[:template])
+          if (template = context.db_config[:template])
             allowed = db.select_value("SELECT datistemplate FROM pg_database WHERE datname = #{db.quote(template)}")
-            unless allowed && template != @settings.database("development") && template != @target
+            unless allowed && template != @settings.database_name("development") && template != context.target
               raise Error, "Use a designated PostgreSQL template database for seeded setup"
             end
           end
-          @slots.filter_map { |slot| @adapter.read_template_metadata(db, slot) }
+          context.slots.filter_map { |slot| context.catalog.read(db, slot) }
         end
-        @file = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(@role)
-        unless @file && File.file?(@file) && @role.schema_format == :ruby
+
+        plan = build_plan(context, version, entries)
+        return if operation == :validate
+
+        capacity = seeded_config.cache_size
+        occupancy = entries.size > capacity ? "#{entries.size} cached, limit #{capacity}" : "#{entries.size}/#{capacity} cached"
+        puts "Seeded template is #{plan.state} (#{occupancy})"
+        return if operation == :status
+
+        if operation == :refresh || plan.state != "current"
+          published = nil
+          timed("Built seeded template #{plan.slot_name}") do
+            published = stage_build(context, plan)
+            nil
+          end
+          plan = plan.with(previous: published)
+        end
+        return if operation == :refresh
+
+        timed("Copied #{plan.slot_name} to #{context.target}") { stage_copy(context, plan) }
+        context.role
+      end
+
+      def build_plan(context, version, entries)
+        schema_file = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(context.role)
+        unless schema_file && File.file?(schema_file) && context.role.schema_format == :ruby
           raise Error, "Seeded templates require a Ruby schema dump"
         end
-        if @settings.custom_template_seed_file? && !Rails.root.join(@settings.template_seed_file).file?
-          raise Error, "Missing template seed file #{@settings.template_seed_file}. Set database.seeded.seed_file or create it for reusable records."
+        if seeded_config.custom_seed_file? && !Rails.root.join(seeded_config.seed_file).file?
+          raise Error, "Missing template seed file #{seeded_config.seed_file}. Set database.seeded.seed_file or create it for reusable records."
         end
-        @digest = fingerprint
-        match = entries.find { |entry| entry[:digest] == @digest }
+
+        digest = fingerprint(context.role, schema_file, version)
+        match = entries.find { |entry| entry[:digest] == digest }
         if match && match[:files] != !!@artifacts
           raise Error, "Unexpected artifact type for #{match[:name]}"
         end
-        return if operation == "validate"
 
         state = if entries.empty?
           "missing"
@@ -121,24 +184,15 @@ module Railtree
         else
           "current"
         end
-        capacity = @settings.template_cache_size
-        occupancy = entries.size > capacity ? "#{entries.size} cached, limit #{capacity}" : "#{entries.size}/#{capacity} cached"
-        puts "Seeded template is #{state} (#{occupancy})"
-        return if operation == "status"
 
-        @previous = match
-        writable = @slots.first(capacity)
+        capacity = seeded_config.cache_size
+        writable = context.slots.first(capacity)
         candidates = entries.select { |entry| writable.include?(entry[:name]) }
-        @previous = candidates.min_by { |entry| entry[:used] } if !match && candidates.size == capacity
-        @name = @previous ? @previous[:name] : (writable - candidates.map { |entry| entry[:name] }).first
-        @usage = entries.map { |entry| entry[:used] }.max.to_i + 1
-        if operation == "refresh" || state != "current"
-          timed("Built seeded template #{@name}") { stage(copy: false) }
-        end
-        return if operation == "refresh"
+        previous = match || (candidates.min_by { |entry| entry[:used] } if candidates.size == capacity)
+        slot_name = previous ? previous[:name] : (writable - candidates.map { |entry| entry[:name] }).first
+        usage = entries.map { |entry| entry[:used] }.max.to_i + 1
 
-        timed("Copied #{@name} to #{@target}") { stage(copy: true) }
-        @role
+        BuildPlan.new(version:, schema_file:, digest:, entries:, match:, state:, slot_name:, previous:, usage:)
       end
 
       def timed(message)
@@ -149,117 +203,143 @@ module Railtree
       end
 
       def expired?(record)
-        age = @settings.template_max_age
-        return false unless age
-        seconds = age.to_i * { "s" => 1, "m" => 60, "h" => 3600, "d" => 86400 }.fetch(age[-1])
+        seconds = seeded_config.max_age_seconds
+        return false unless seconds
         Time.now.to_i - record[:created] >= seconds
       end
 
-      def fingerprint
-        TemplateFingerprint.new(@settings, @role, @file).digest(@version, artifacts: !!@artifacts)
+      def fingerprint(role, schema_file, version)
+        PostgreSQL::TemplateFingerprint.new(seeded_config, role, schema_file)
+          .digest(version, artifacts: !!@artifacts)
       end
 
-      def write_generation(db, database, oid, created)
-        @adapter.write_template_metadata(
-          db, database,
-          slot: @name, oid: oid, used: @usage,
-          artifacts: !!@artifacts, created: created, digest: @digest
-        )
+      def artifact_dir(context, oid, slot)
+        context.store.artifact_dir(slot, context.client.server, oid)
       end
 
-      def artifact_dir(oid, slot = @name)
-        @store.artifact_dir(slot, @adapter.server, oid)
-      end
-
-      def remove_all(db)
+      def remove_all(context, db)
         errors = []
-        @slots.each do |slot|
-          entry = @adapter.read_template_metadata(db, slot)
-          remove(db, slot, entry) if entry
+        context.slots.each do |slot|
+          entry = context.catalog.read(db, slot)
+          remove_database(context, db, slot, entry) if entry
         rescue Error => error
           errors << error.message
         end
         raise Error, errors.join("\n") unless errors.empty?
       end
 
-      def remove(db, name, record)
+      def remove_database(context, db, name, record, fallback_slot: nil)
         oid = record.fetch(:oid)
         if record[:name]
           # A displaced database still carries its original slot's comment.
-          raise Error, "Template changed: #{name}" unless @adapter.read_template_metadata(db, name, slot: record[:name]) == record
+          raise Error, "Template changed: #{name}" unless context.catalog.read(db, name, slot: record[:name]) == record
         else
-          @adapter.verify_temporary!(db, name, oid)
+          context.client.verify_temporary!(db, name, oid)
         end
         db.drop_database(name)
-        directory = artifact_dir(oid, record[:name] || @name)
+        directory = artifact_dir(context, oid, record[:name] || fallback_slot)
         FileUtils.remove_entry(directory) if record[:files] && File.directory?(directory) && !File.symlink?(directory)
       end
 
-      def stage(copy:)
+      def stage_build(context, plan)
         name = "railtree_stage_#{SecureRandom.hex(12)}"
-        oid = method = nil
-        @adapter.connect("postgres") do |db|
+        oid = captured_oid = nil
+        context.client.connect("postgres") do |db|
           Thread.handle_interrupt(Interrupt => :never) do
-            if copy
-              raise Error, "Template changed" unless @adapter.read_template_metadata(db, @name) == @previous
-              method = @adapter.template_copy(db, @name, name)
-              raise Error, "Template busy" unless method
-            else
-              db.create_database(name, @config.slice(*TemplateFingerprint::CREATION_OPTIONS))
-            end
-            oid = @adapter.database(db, name).fetch("oid")
+            db.create_database(name, context.db_config.slice(*PostgreSQL::TemplateFingerprint::CREATION_OPTIONS))
+            oid = context.client.database(db, name).fetch("oid")
           end
         end
-        copy ? prepare_copy(name, oid) : build(name, oid)
-        raise Error, "Inputs changed during setup" unless fingerprint == @digest
-        @adapter.connect("postgres") do |db|
-          @adapter.verify_temporary!(db, name, oid)
-          raise Error, "Template changed during setup" unless @adapter.read_template_metadata(db, @name) == @previous
+
+        build_database(context, plan, name, oid) { captured_oid = oid }
+        raise Error, "Inputs changed during setup" unless fingerprint(context.role, plan.schema_file, plan.version) == plan.digest
+
+        published = nil
+        context.client.connect("postgres") do |db|
+          context.client.verify_temporary!(db, name, oid)
+          raise Error, "Template changed during setup" unless context.catalog.read(db, plan.slot_name) == plan.previous
           Thread.handle_interrupt(Interrupt => :never) do
-            if copy
-              Registry.new(@tree, @settings).protect_primary_clone(@adapter.server) if @managed
-              db.transaction do
-                @adapter.rename_database(db, name, @target)
-                # Count a new build once. A hit becomes recent only if the copy commits.
-                write_generation(db, @name, @previous[:oid], @previous[:created]) if @previous[:used] != @usage
+            backup = publish(context, plan, db, name, oid)
+            oid = nil
+            remove_database(context, db, backup, plan.previous) if plan.previous
+            published = context.catalog.read(db, plan.slot_name)
+          end
+        end
+        published
+      ensure
+        if oid
+          context.client.connect("postgres") do |db|
+            remove_database(context, db, name, { oid:, files: captured_oid == oid }, fallback_slot: plan.slot_name)
+          end
+        end
+      end
+
+      def stage_copy(context, plan)
+        name = "railtree_stage_#{SecureRandom.hex(12)}"
+        oid = method = nil
+        context.client.connect("postgres") do |db|
+          Thread.handle_interrupt(Interrupt => :never) do
+            raise Error, "Template changed" unless context.catalog.read(db, plan.slot_name) == plan.previous
+            method = context.client.template_copy(db, plan.slot_name, name)
+            raise Error, "Template busy" unless method
+            oid = context.client.database(db, name).fetch("oid")
+          end
+        end
+
+        prepare_copy(context, plan, name, oid)
+        raise Error, "Inputs changed during setup" unless fingerprint(context.role, plan.schema_file, plan.version) == plan.digest
+
+        context.client.connect("postgres") do |db|
+          context.client.verify_temporary!(db, name, oid)
+          raise Error, "Template changed during setup" unless context.catalog.read(db, plan.slot_name) == plan.previous
+          Thread.handle_interrupt(Interrupt => :never) do
+            Registry.new(context.tree, @settings).protect_primary_clone(context.client.server) if context.managed
+            db.transaction do
+              context.client.rename_database(db, name, context.target)
+              # Count a new build once. A hit becomes recent only if the copy commits.
+              if plan.previous[:used] != plan.usage
+                context.catalog.write(db, plan.slot_name,
+                  slot: plan.slot_name, oid: plan.previous[:oid], used: plan.usage,
+                  created: plan.previous[:created], digest: plan.digest)
               end
-              oid = nil
-            else
-              backup = publish(db, name, oid)
-              oid = nil
-              remove(db, backup, @previous) if @previous
-              @previous = @adapter.read_template_metadata(db, @name)
             end
+            oid = nil
           end
         end
         method
       ensure
-        @adapter.connect("postgres") { |db| remove(db, name, oid:, files: @captured == oid) } if oid
+        if oid
+          context.client.connect("postgres") do |db|
+            remove_database(context, db, name, { oid:, files: false }, fallback_slot: plan.slot_name)
+          end
+        end
       end
 
-      def publish(db, name, oid)
+      def publish(context, plan, db, name, oid)
         backup = "railtree_previous_#{SecureRandom.hex(12)}"
         db.transaction do
           db.execute("ALTER DATABASE #{db.quote_table_name(name)} ALLOW_CONNECTIONS false")
-          write_generation(db, name, oid, Time.now.to_i)
-          @adapter.rename_database(db, @name, backup) if @previous
-          @adapter.rename_database(db, name, @name)
+          context.catalog.write(db, name,
+            slot: plan.slot_name, oid:, used: plan.usage,
+            created: Time.now.to_i, digest: plan.digest)
+          context.client.rename_database(db, plan.slot_name, backup) if plan.previous
+          context.client.rename_database(db, name, plan.slot_name)
         end
         backup
       end
 
-      def build(name, oid)
-        @adapter.with_primary_connection(name) do |db|
+      def build_database(context, plan, name, oid)
+        context.client.with_primary_connection(name) do |db|
           actual = db.select_value("SELECT oid FROM pg_database WHERE datname = current_database()")
           raise Error, "Unexpected staging database" unless actual == oid
-          ActiveRecord::Tasks::DatabaseTasks.load_schema(db.pool.db_config, :ruby, @file)
+          ActiveRecord::Tasks::DatabaseTasks.load_schema(db.pool.db_config, :ruby, plan.schema_file)
           metadata = db.pool.internal_metadata
           unless metadata[:environment] == "development" && db.pool.schema_migration.table_exists?
             raise Error, "Missing Rails schema metadata"
           end
           db.pool.migration_context.migrate
-          if @settings.custom_template_seed_file?
-            load Rails.root.join(@settings.template_seed_file)
+          if seeded_config.custom_seed_file?
+            load Rails.root.join(seeded_config.seed_file)
           else
             ActiveRecord::Tasks::DatabaseTasks.load_seed
           end
@@ -267,28 +347,32 @@ module Railtree
             raise Error, "Seed changed database or environment"
           end
           if @artifacts
-            directory = artifact_dir(oid)
+            directory = artifact_dir(context, oid, plan.slot_name)
             Thread.handle_interrupt(Interrupt => :never) do
               FileUtils.mkdir_p(File.dirname(directory))
               Dir.mkdir(directory, 0o700)
-              @captured = oid
+              yield
             end
             raise Error, "Template capture failed" if @artifacts.capture(db, directory) == false
           end
-          metadata[:railtree_seeded] = @digest
+          metadata[:railtree_seeded] = plan.digest
         end
       end
 
-      def prepare_copy(name, oid)
-        @adapter.verify_environment!(name, oid, "development") do |metadata, db|
-          raise Error, "Unexpected template contents" unless metadata[:railtree_seeded] == @digest
+      def prepare_copy(context, plan, name, oid)
+        context.client.verify_environment!(name, oid, "development") do |metadata, db|
+          raise Error, "Unexpected template contents" unless metadata[:railtree_seeded] == plan.digest
           if @artifacts
-            directory = artifact_dir(@previous.fetch(:oid))
+            directory = artifact_dir(context, plan.previous.fetch(:oid), plan.slot_name)
             unless File.directory?(directory) && !File.symlink?(directory) && @artifacts.restore(db, directory) != false
               raise Error, "Template restore failed"
             end
           end
-          @adapter.mark_copy(metadata, db, @target, oid, @name, primary: true, seeded: true)
+          PostgreSQL::CopyGuard.mark_copy!(
+            metadata, db,
+            target: context.target, oid:, source: plan.slot_name,
+            primary: true, seeded: true, app: @settings.name
+          )
         end
       end
   end

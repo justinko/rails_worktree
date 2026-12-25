@@ -1,6 +1,6 @@
 require "json"
 require "rails/generators"
-require "railtree/adapters/postgresql"
+require "railtree/postgresql/client"
 
 module Railtree
   module Generators
@@ -21,9 +21,7 @@ module Railtree
         %q(dir.ascend { |path| script = path.join("bin/worktree"); exec(script.to_s, "hook") if script.executable?; break if path.join(".git").exist? }')
 
       def railtree_config
-        unless app_name.match?(/\A[a-z][a-z0-9_]*\z/)
-          raise Thor::Error, "Choose --app-name starting with a letter and using lowercase letters, digits and underscores."
-        end
+        validate_app_name!
         validate_clone_adapter! if options[:database_strategy] != "fresh"
         install_template "railtree.yml.tt", Config::FILE
       end
@@ -64,7 +62,8 @@ module Railtree
 
       def instructions
         say "Run bin/worktree in a linked checkout. Customize setup and startup in #{Config::FILE}."
-        say "For custom authentication cookies, use Railtree.suffixed(:session_id)."
+        say "Use the printed hostname for host-only cookies. For custom cookie keys, use Railtree.suffixed(:session_id)."
+        say "Run bin/worktree doctor in a linked checkout. Subscribe workers to the queues returned by Railtree.queue_name."
         say Portless::INSTALLATION if options[:portless]
         if options[:database_strategy] != "fresh"
           say "Use local PostgreSQL and conventional Railtree names. Review seeds and cleanup callbacks before setup."
@@ -75,6 +74,12 @@ module Railtree
       end
 
       private
+        def validate_app_name!
+          Config.new("name" => app_name)
+        rescue Railtree::Error => error
+          abort "Invalid --app-name. #{error.message}"
+        end
+
         # Rails can report a Thor::Error with exit status zero. Fail before
         # writing either file so automated installers can retry with the default strategy.
         def validate_clone_adapter!
@@ -97,13 +102,13 @@ module Railtree
           return false unless primary&.adapter == "postgresql"
 
           config = Config.load(destination_root)
-          return false unless config.database? && !config.copy? && !config.setup_command
-          return false if config.external_databases.include?("primary") || primary.database != config.database("development")
+          return false unless config.database.enabled? && !config.database.copy? && !config.setup.command
+          return false if config.database.external.include?("primary") || primary.database != config.database_name("development")
           return false if configs.configs_for(include_hidden: true).any? do |db|
             db.env_name != "development" && db.database == primary.database
           end
 
-          Adapters::PostgreSQL.local_endpoint(primary.configuration_hash)
+          PostgreSQL::Client.local_endpoint(primary.configuration_hash)
           true
         rescue Error, Psych::Exception
           false
@@ -120,7 +125,7 @@ module Railtree
         end
 
         def app_name
-          options[:app_name] || File.basename(destination_root).downcase.gsub(/[^a-z0-9]+/, "_")
+          options[:app_name] || File.basename(destination_root).downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_+|_+\z/, "")
         end
     end
   end

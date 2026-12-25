@@ -1,16 +1,16 @@
-require "json"
 require "open3"
-require "securerandom"
-require_relative "base"
+require_relative "../core"
 
 module Railtree
-  module Adapters
-    # PostgreSQL adapter for verified worktree cleanup, cloning, and seeded templates.
-    # Uses a private ConnectionHandler for admin/maintenance operations so
-    # ActiveRecord::Base's global pool is never clobbered except inside explicit
-    # with_primary_connection blocks for user-land Rails code.
-    class PostgreSQL < Base
-      TEMPLATE_SCHEMA_VERSION = 2
+  module PostgreSQL
+    # Pure PostgreSQL client for local server verification, isolated admin
+    # connections, database inspection, and copy/restore primitives.
+    # Uses a private ConnectionHandler for maintenance queries so
+    # ActiveRecord::Base's global pool is never clobbered except inside
+    # explicit with_primary_connection blocks for user-land Rails code.
+    class Client
+      attr_reader :config
+      attr_accessor :server
 
       def self.local_endpoint(settings)
         host = (settings[:host] || ENV["PGHOST"]).to_s
@@ -22,6 +22,11 @@ module Railtree
         [ host, (settings[:port] || ENV["PGPORT"]).to_s ]
       end
 
+      def initialize(config, server: nil)
+        @config = config
+        @server = server
+      end
+
       def local_endpoint(settings = @config)
         self.class.local_endpoint(settings)
       end
@@ -31,7 +36,7 @@ module Railtree
       # pooled admin session.
       def connect(name)
         handler = ActiveRecord::ConnectionAdapters::ConnectionHandler.new
-        pool = handler.establish_connection(@config.merge(database: name), owner_name: "Railtree::Adapters::PostgreSQL")
+        pool = handler.establish_connection(@config.merge(database: name), owner_name: "Railtree::PostgreSQL::Client")
         pool.with_connection do |connection|
           verify_connection!(connection, name)
           yield connection
@@ -62,12 +67,6 @@ module Railtree
           "WHERE datid = #{oid} AND backend_type IS DISTINCT FROM 'autovacuum worker')"
       end
 
-      # Bind preparation to this database and the schema lookup used by the
-      # callback. A restored backup or a different search path needs review.
-      def preparation_stamp(connection, target, oid)
-        [ target, oid, connection.select_value("SELECT current_schemas(false)::text") ].join(":")
-      end
-
       def verify_environment!(name, oid, environment, use_primary: false)
         opener = use_primary ? method(:with_primary_connection) : method(:connect)
         opener.call(name) do |connection|
@@ -79,19 +78,6 @@ module Railtree
           end
           yield metadata, connection if block_given?
         end
-      end
-
-      def mark_copy(metadata, connection, target, oid, source, primary:, seeded: false)
-        options = Rails.application.config.try(:railtree)
-        prepare = options&.prepare_primary_clone
-        if primary && prepare
-          stamp = preparation_stamp(connection, target, oid)
-          raise Error, "prepare_primary_clone failed" if prepare.call(connection) == false
-          metadata[:railtree_prepared_primary] = stamp
-        elsif seeded && options&.seeded_template_safe_to_copy == true
-          metadata[:railtree_prepared_primary] = "seeded:#{source}:#{preparation_stamp(connection, target, oid)}"
-        end
-        metadata[:railtree_cloned_from] = source
       end
 
       def database(connection, name)
@@ -222,51 +208,6 @@ module Railtree
         SQL
       end
 
-      def write_template_metadata(connection, database_name, slot:, oid:, used:, artifacts:, created:, digest:)
-        payload = JSON.generate({
-          "railtree_template" => TEMPLATE_SCHEMA_VERSION,
-          "server" => @server,
-          "slot" => slot,
-          "oid" => oid,
-          "used" => used,
-          "artifacts" => !!artifacts,
-          "created" => created,
-          "digest" => digest
-        })
-        connection.execute("COMMENT ON DATABASE #{connection.quote_table_name(database_name)} IS #{connection.quote(payload)}")
-      end
-
-      def read_template_metadata(connection, name, slot: name)
-        row = database(connection, name)
-        return nil unless row
-        oid = row.fetch("oid")
-        raw = connection.select_value(<<~SQL)
-          SELECT shobj_description(oid, 'pg_database') FROM pg_database
-          WHERE oid = #{connection.quote(oid)} AND datname = #{connection.quote(name)} AND NOT datallowconn AND NOT datistemplate
-        SQL
-        parsed = parse_template_metadata(raw)
-        valid = parsed &&
-          parsed["railtree_template"] == TEMPLATE_SCHEMA_VERSION &&
-          parsed["server"] == @server &&
-          parsed["slot"] == slot &&
-          parsed["oid"] == oid &&
-          parsed["used"].is_a?(Integer) && parsed["used"].positive? &&
-          (parsed["artifacts"] == true || parsed["artifacts"] == false) &&
-          parsed["created"].is_a?(Integer) && parsed["created"] >= 0 &&
-          parsed["digest"].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(parsed["digest"]) &&
-          row["sessions"].zero?
-        raise Error, "Refusing unverified template #{name}" unless valid
-
-        {
-          name: slot,
-          oid: oid,
-          files: parsed["artifacts"],
-          used: parsed["used"],
-          created: parsed["created"],
-          digest: parsed["digest"]
-        }
-      end
-
       private
         def verify_connection!(connection, name)
           address = connection.select_value("SELECT host(inet_server_addr())")
@@ -277,14 +218,6 @@ module Railtree
           raise Error, "Cannot verify PostgreSQL server for #{name}" if server.blank?
           @server ||= server
           raise Error, "PostgreSQL server changed for #{name}" unless @server == server
-        end
-
-        def parse_template_metadata(raw)
-          return nil unless raw.is_a?(String)
-          data = JSON.parse(raw)
-          data if data.is_a?(Hash)
-        rescue JSON::ParserError
-          nil
         end
 
         # Most servers translate messages by default. Changing that for this

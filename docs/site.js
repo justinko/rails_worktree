@@ -8,10 +8,10 @@ function showWorktree(name) {
 
   document.querySelector("#folder").textContent = "/code/" + (id ? name : "shop")
   document.querySelector("#postgres").textContent = `shop${suffix}_development`
-  document.querySelector("#redis").textContent = `shop:${id || "main"}:*`
+  document.querySelector("#redis").textContent = `shop_${id || "main"}_development:*`
   document.querySelector("#portless").textContent = `http://${subdomain}shop.localhost:1355`
   document.querySelector("#session").textContent = "_shop_session" + suffix
-  document.querySelector("#queue").textContent = `shop_${id || "main"}_default`
+  document.querySelector("#queue").textContent = `shop_${id || "main"}_development_default`
 
   const track = document.querySelector(".tracks ." + name)
   track.parentElement.append(track)

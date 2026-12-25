@@ -1,11 +1,13 @@
 require "test_helper"
 require "open3"
 require_relative "support/postgresql"
+require_relative "support/concurrent_app"
 
 # Exercise real Rails templates, including bin/setup and the generator's
 # bin/worktree, using the current test bundle instead of downloading one per app.
 class GeneratedAppTest < Minitest::Test
   include RepositoryFixture
+  include ConcurrentApp
 
   def test_stock_sqlite
     generate(reject_clone: true)
@@ -15,6 +17,71 @@ class GeneratedAppTest < Minitest::Test
     assert File.file?(File.join(@linked, "storage/test.sqlite3"))
     refute File.exist?(File.join(@main, "storage/development.sqlite3"))
     run_ok(@linked, "bin/rails", "db:migrate")
+    report = JSON.parse(run_ok(@linked, "bin/worktree", "doctor", "--json", "--strict"))
+    assert_equal 0, report.fetch("errors")
+    assert_equal 0, report.fetch("warnings")
+    assert_empty %w[development test hostname session cache checkout] - report.fetch("checks").map { |item| item["check"] }
+  end
+
+  def test_doctor_rejects_a_redirected_active_primary
+    generate
+    File.write(File.join(@linked, "config/initializers/redirect.rb"), <<~'RUBY')
+      ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: "../shared.sqlite3")
+    RUBY
+    checks = database_checks(@linked, success: false)
+    assert_equal ["error"], checks.map { |item| item["status"] }
+    assert_includes checks.first.fetch("message"), "active primary"
+  end
+
+  def test_doctor_checks_managed_roles_even_with_an_external_database
+    generate
+    File.write(File.join(@linked, "config/railtree.yml"), "name: main\ndatabase:\n  external: [reporting]\n")
+    File.write(File.join(@linked, "config/database.yml"), <<~YAML)
+      development:
+        primary:
+          adapter: sqlite3
+          database: storage/development.sqlite3
+        reader:
+          adapter: sqlite3
+          database: storage/development.sqlite3
+          replica: true
+        reporting:
+          adapter: sqlite3
+          database: ../reporting.sqlite3
+          database_tasks: false
+    YAML
+    checks = database_checks(@linked, success: true)
+    assert_equal %w[pass warn], checks.map { |item| item["status"] }.sort
+    %w[primary reader].each do |role|
+      File.write(File.join(@linked, "config/initializers/redirect.rb"), <<~RUBY)
+        settings = ActiveRecord::Base.configurations.configs_for(env_name: "development", include_hidden: true)
+        roles = settings.to_h { |db| [db.name, db.configuration_hash.dup] }
+        roles.fetch("#{role}")[:database] = "../shared.sqlite3"
+        ActiveRecord::Base.configurations = { "development" => roles }
+        ActiveRecord::Base.establish_connection(:development)
+      RUBY
+      checks = database_checks(@linked, success: false)
+      assert_equal %w[error warn], checks.map { |item| item["status"] }.sort
+    end
+  end
+
+  def test_doctor_accepts_sqlite_in_a_sibling_directory_inside_the_checkout
+    generate
+    app = File.join(@linked, "web")
+    Dir.mkdir(app)
+    Dir.children(@linked).each do |name|
+      FileUtils.mv(File.join(@linked, name), app) unless %w[.git web].include?(name)
+    end
+    File.write(File.join(app, "config/database.yml"), <<~YAML)
+      development:
+        adapter: sqlite3
+        database: ../db/development.sqlite3
+      test:
+        adapter: sqlite3
+        database: ../db/test.sqlite3
+    YAML
+    checks = database_checks(app, success: true)
+    assert_equal ["pass"], checks.map { |item| item["status"] }
   end
 
   def test_api_without_active_record
@@ -43,7 +110,7 @@ class GeneratedAppTest < Minitest::Test
         ActiveRecord::Base.connection.current_database])
     RUBY
     port, route_port, database = JSON.parse(output.lines.last)
-    assert_includes setup, "App URL: http://localhost:#{port}"
+    assert_includes setup, "App URL: http://#{Railtree::GitWorktree.new(@linked).service_name("main")}.localhost:#{port}"
     assert_equal port.to_i, route_port
     identity = Railtree::GitWorktree.new(@linked).identity
     assert_equal "main_#{identity}_development", database
@@ -151,6 +218,13 @@ class GeneratedAppTest < Minitest::Test
   end
 
   private
+    def database_checks(root, success:)
+      output, status = Open3.capture2e(@env, "bin/worktree", "doctor", "--json", chdir: root)
+      assert_equal success, status.success?, output
+      refute_includes output, "shared.sqlite3"
+      JSON.parse(output).fetch("checks").select { |item| item["check"] == "development" }
+    end
+
     def allow_native_primary
       path = File.join(@linked, Railtree::Config::FILE)
       config = YAML.safe_load_file(path)
@@ -179,7 +253,7 @@ class GeneratedAppTest < Minitest::Test
       end
       @install_output = run_ok(@main, "bin/rails", "generate", "railtree:install", *install)
       assert_equal original, File.read(File.join(@main, "bin/dev")) if original
-      git(@main, "add", "app", "bin", "config", "Rakefile", "Gemfile", ":!config/master.key")
+      git(@main, "add", "app", "bin", "config", "config.ru", "Rakefile", "Gemfile", ":!config/master.key")
       git(@main, "add", "db") if File.directory?(File.join(@main, "db"))
       git(@main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-qm", "Generated app")
@@ -188,7 +262,7 @@ class GeneratedAppTest < Minitest::Test
 
     def prepare
       output = run_ok(@linked, "bin/worktree", "setup")
-      assert_match %r{App URL: http://localhost:\d+}, output
+      assert_match %r{App URL: http://[a-z0-9-]+\.main\.localhost:\d+}, output
       assert_empty run_ok(@linked, "bin/worktree", "hook")
       output
     end

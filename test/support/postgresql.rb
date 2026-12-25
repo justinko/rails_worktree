@@ -60,12 +60,12 @@ module PostgreSQL
   end
 
   def config
-    Railtree::Config.new(@main, "name" => @app, "database" => { "prune" => true })
+    Railtree::Config.new("name" => @app, "database" => { "prune" => true })
   end
 
   # Tests that build databases directly also record their setup on this server.
   def register_linked(tree = @tree, roles: %w[queue cable])
-    @registry.run("prune")
+    @registry.candidates("prune")
     server = @admin.exec("SELECT system_identifier FROM pg_control_system()").getvalue(0, 0)
     Railtree::Registry.new(tree, config).record_setup(server, roles)
   end
@@ -161,18 +161,29 @@ module PostgreSQL
         config.railtree.urls = false
         config.railtree.seeded_template_safe_to_copy = ENV["SAFE_SEEDS"] == "yes" ? true : ENV["SAFE_SEEDS"]
         if ENV["PREPARE_CLONE"]
-          config.railtree.prepare_primary_clone = ->(connection) {
+          config.railtree.prepare_primary_clone = ->(connection, target) {
+            raise "wrong clone target" unless target.resource_namespace == Railtree.resource_namespace
             connection.execute("UPDATE resources SET token = 'detached'")
             raise "preparation failed" if ENV["PREPARE_CLONE"] == "fail"
             ENV["PREPARE_CLONE"] != "reject"
           }
         end
-        if ENV["CALLBACK"] == "conn"
-          config.railtree.before_database_drop = ->(connection) {
+        if ENV["PROVISION"]
+          config.railtree.after_setup = ->(target) {
+            File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "provision #{target.resource_namespace}" }
+            ENV["PROVISION"] != "fail"
+          }
+        end
+        if ENV["CALLBACK"] == "target"
+          config.railtree.before_database_drop = ->(connection, target) {
+            File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "#{target.resource_namespace} #{connection.current_database}" }
+          }
+        elsif ENV["CALLBACK"] == "conn"
+          config.railtree.before_database_drop = ->(connection, _target) {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts connection.select_values("SELECT token FROM resources") }
           }
         elsif ENV["CALLBACK"]
-          config.railtree.before_database_drop = -> {
+          config.railtree.before_database_drop = ->(_connection, _target) {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts Resource.pluck(:token) }
             raise "callback failed" if ENV["CALLBACK"] == "fail"
             Resource.update_all(token: "released")
@@ -196,7 +207,7 @@ module PostgreSQL
     RUBY
     File.write(File.join(path, "bin/worktree"), <<~RUBY)
       require "railtree/cli"
-      Railtree::CLI.new(Dir.pwd).run(ARGV)
+      Railtree::CLI.start(Dir.pwd, ARGV)
     RUBY
     File.write(File.join(path, "bin/setup"), <<~RUBY)
       #!#{RbConfig.ruby}

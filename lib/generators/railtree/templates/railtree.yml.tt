@@ -1,10 +1,17 @@
 # Railtree keeps your existing bin/dev and config/database.yml.
 name: "<%= app_name %>"
-<% if options[:portless] -%>
 
 server:
+  hostname: worktree
+  # services: [vite]
+<% if options[:portless] -%>
   portless: true
 <% end -%>
+
+isolation:
+  cache: true
+  action_cable: true
+  active_job: true # Subscribe workers to Railtree.queue_name(:default) and your other queues.
 
 setup:
   link_files: [config/master.key]

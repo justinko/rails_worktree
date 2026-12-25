@@ -1,12 +1,20 @@
 require "securerandom"
+require_relative "core"
 require_relative "state_store"
 
 module Railtree
   # Shared by all branches of one clone. Stored under <common_dir>/railtree/<app>/registry.json
   # with an exclusive lock file separate from the atomically replaced JSON file.
+  #
+  # Every claimed linked checkout has a single entry in registry.json plus its
+  # per-worktree checkout.json. Entries with managed: false protect against path
+  # reuse and track primary_clone without authorizing PostgreSQL pruning; entries
+  # with managed: true and a verified server/databases set participate in cleanup.
   class Registry
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 1
     UUID = /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
+
+    class Replacement < Error; end
 
     def self.primary_clone?(entry)
       entry["primary_clone"] == true
@@ -18,6 +26,25 @@ module Railtree
       @root = tree.root
       @common = tree.common_dir
       @store = StateStore.new(tree, config)
+    end
+
+    # A claim records checkout continuity. It never grants permission to drop a
+    # database. Only a verified PostgreSQL registration can do that.
+    def claim!(adopt: nil, inspect_only: false)
+      return unless @tree.linked? && @config.database.enabled?
+      return check_claim(read, inspect_only: true) if inspect_only
+
+      locked { |entries| check_claim(entries, adopt:) }
+    end
+
+    def registered_server?
+      read.dig(@root, "server")
+    end
+
+    def recorded_roles
+      Array(read.dig(@root, "databases"))
+    rescue Error
+      []
     end
 
     def protect_primary_clone(server)
@@ -80,7 +107,11 @@ module Railtree
           raise Error, "PostgreSQL server changed for #{@root}"
         end
 
-        updated = entry.merge("server" => server, "databases" => entry.fetch("databases", []) | roles)
+        updated = entry.merge(
+          "managed" => true,
+          "server" => server,
+          "databases" => entry.fetch("databases", []) | roles
+        )
         updated["setup_id"] = setup_id if setup_id
         raise Error, "Invalid PostgreSQL server or roles for #{@root}" unless valid_database_settings?(updated)
         return if entry == updated
@@ -101,19 +132,15 @@ module Railtree
       end
     end
 
-    # Without a block, register live checkouts and return candidate paths.
-    # With dry_run: true, verify candidates and yield without modifying registry state.
-    def run(action, dry_run: false)
-      locked do |entries|
-        paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
-        if !dry_run && (live.keys - entries.keys).any?
-          live.each { |path, checkout| entries[path] ||= checkout }
-          save(entries)
-        end
+    # Registers live checkouts (unless dry_run) and returns candidate paths.
+    def candidates(action, dry_run: false)
+      with_candidates(action, dry_run:) { |_entries, _live, targets| targets }
+    end
 
-        targets = candidates(action, entries, paths, live)
-        return targets unless block_given?
-
+    # Registers live checkouts (unless dry_run), verifies each candidate, yields
+    # (entry, verify), and updates registry state on verified completion.
+    def cleanup(action, dry_run: false)
+      with_candidates(action, dry_run:) do |entries, live, targets|
         failed = false
         targets.each do |path|
           entry = entries.fetch(path)
@@ -139,7 +166,7 @@ module Railtree
           end
 
           if path == @root && action == "prepare"
-            entries[path] = live.fetch(path)
+            entries[path] = live.fetch(path).merge("managed" => true)
           else
             entries.delete(path)
           end
@@ -150,6 +177,72 @@ module Railtree
     end
 
     private
+      def with_candidates(action, dry_run:)
+        locked do |entries|
+          paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
+          sync_live!(entries, live) unless dry_run
+          targets = select_candidates(action, entries, paths, live)
+          yield entries, live, targets
+        end
+      end
+
+      def check_claim(entries, adopt: nil, inspect_only: false)
+        state_path = @store.checkout_state_path
+        state = read_checkout_state(state_path, @root) unless @store.missing?(state_path)
+        entry = entries[@root]
+        if entries.any? { |path, item| path != @root && item["identity"] == @tree.identity }
+          raise Error, "Another checkout has the same worktree identity"
+        end
+        if adopt
+          unless adopt == @tree.identity && entry && !entry.key?("server") &&
+              @store.missing?(@store.setup_marker_path)
+            raise Error, "Cannot adopt this checkout. Check its identity and existing database registration."
+          end
+        elsif entry && entry["instance"] != state&.fetch("instance")
+          raise Replacement, "Previous checkout owns these databases. Run bin/worktree setup for verified cleanup " \
+            "or review the databases before bin/worktree adopt #{@tree.identity}."
+        end
+        return !entry.nil? if inspect_only
+
+        instance = state ? state.fetch("instance") : SecureRandom.uuid
+        copied = [ state, entry ].compact.any? { |record| Registry.primary_clone?(record) }
+        write_checkout_state(@tree, instance, primary_clone: copied) if adopt || !state
+
+        updated = if entry
+          adopt ? entry.merge("instance" => instance, "primary_clone" => copied) : entry
+        else
+          {
+            "instance" => instance,
+            "identity" => @tree.identity,
+            "primary_clone" => copied,
+            "managed" => false
+          }
+        end
+        if entries[@root] != updated
+          entries[@root] = updated
+          save(entries)
+        end
+
+        marker = StateStore.configuration_marker(@tree)
+        @store.touch(marker) if @store.missing?(marker)
+        true
+      end
+
+      def sync_live!(entries, live)
+        changed = false
+        live.each do |path, checkout|
+          existing = entries[path]
+          if existing.nil?
+            entries[path] = checkout.merge("managed" => true)
+            changed = true
+          elsif same_checkout?(existing, checkout) && !existing["managed"]
+            entries[path] = existing.merge("managed" => true)
+            changed = true
+          end
+        end
+        save(entries) if changed
+      end
+
       # Only after verified removal. Clear checkout state first so a retry can
       # recognize a still-protected registration after an interruption.
       def clear_clone_protection(entries, entry)
@@ -176,7 +269,7 @@ module Railtree
       def read_checkout_state(path, root_path)
         data = @store.read_json(path, invalid_message: "Cannot verify checkout instance for #{root_path}")
         unless data.is_a?(Hash) && data["version"] == SCHEMA_VERSION &&
-            valid_uuid?(data["instance"]) && (data["primary_clone"] == true || data["primary_clone"] == false)
+            valid_uuid?(data["instance"]) && boolean?(data["primary_clone"])
           raise Error, "Cannot verify checkout instance for #{root_path}"
         end
         data
@@ -194,7 +287,11 @@ module Railtree
         value.is_a?(String) && UUID.match?(value)
       end
 
-      def candidates(action, entries, paths, live)
+      def boolean?(value)
+        value == true || value == false
+      end
+
+      def select_candidates(action, entries, paths, live)
         if action == "archive"
           raise Error, "Only a linked worktree can be archived" unless live.key?(@root)
           return [ @root ]
@@ -203,10 +300,12 @@ module Railtree
         targets = []
         if action == "prepare"
           raise Error, "Missing current linked worktree" unless live.key?(@root)
-          targets << @root unless same_checkout?(entries[@root], live[@root])
+          entry = entries[@root]
+          targets << @root if entry && !same_checkout?(entry, live[@root]) && (entry["managed"] || entry.key?("server"))
         end
-        entries.each_key do |path|
+        entries.each do |path, entry|
           next if live.key?(path)
+          next unless entry["managed"] || entry.key?("server")
           if paths.include?(path) || !@store.missing?(path)
             warn "Keeping #{path}: still registered in Git or present on disk"
           else
@@ -228,7 +327,7 @@ module Railtree
         unless entries.all? { |path, entry|
           File.absolute_path(path) == path && entry.is_a?(Hash) &&
             valid_uuid?(entry["instance"]) && entry["identity"] == GitWorktree.identity_for(path) &&
-            (entry["primary_clone"] == true || entry["primary_clone"] == false) &&
+            boolean?(entry["primary_clone"]) && boolean?(entry["managed"]) &&
             valid_database_settings?(entry)
         }
           raise Error, "Invalid worktree registration in #{@store.registry_path}"

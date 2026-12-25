@@ -1,17 +1,20 @@
 require "test_helper"
 require "socket"
+require "stringio"
+require "railtree/setup"
 
 class SetupTest < Minitest::Test
   include RepositoryFixture
 
-  def test_only_boolean_true_registers_on_setup_and_no_orphans_need_no_extra_rails_boot
+  def test_only_boolean_true_marks_managed_on_setup_and_no_orphans_need_no_extra_rails_boot
     registry = File.join(@main, ".git/railtree/app/registry.json")
     [ {}, { "database" => { "prune" => false } }, { "database" => { "prune" => true } } ].each do |settings|
       prepare(@linked, settings)
       output, status = run_script(@linked, "worktree", "setup")
       assert status.success?, output
       prune = settings.dig("database", "prune") == true
-      assert_equal prune, File.exist?(registry)
+      assert File.exist?(registry)
+      assert_equal prune, JSON.parse(File.read(registry)).dig("worktrees", @linked, "managed")
       assert_equal [ "rails db:prepare" ], calls(@linked).grep(/\Arails /)
       File.delete(File.join(@linked, "calls"))
     end
@@ -70,15 +73,15 @@ class SetupTest < Minitest::Test
       { "name" => "app", "database" => { "strategy" => "fresh", "clone" => { "on_busy" => "dump" } } },
       { "name" => "app", "database" => { "strategy" => "seeded", "clone" => { "on_busy" => "dump" } } }
     ].each do |settings|
-      assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings) }
+      assert_raises(Railtree::Error) { Railtree::Config.new(settings) }
     end
 
     prepare(@linked, "database" => { "strategy" => "clone", "clone" => { "on_busy" => "dump" } })
-    assert_equal "dump", Railtree::Config.load(@linked).clone_on_busy
+    assert_equal "dump", Railtree::Config.load(@linked).database.clone.on_busy
     %w[fresh seeded].each do |strategy|
       overridden = Railtree::Config.load(@linked, strategy:)
-      assert_equal strategy, overridden.database_strategy
-      assert_equal "fail", overridden.clone_on_busy
+      assert_equal strategy, overridden.database.strategy
+      assert_nil overridden.database.clone
     end
   end
 
@@ -87,7 +90,7 @@ class SetupTest < Minitest::Test
     script(@linked, "dev", 'puts ENV.fetch("PORT")')
     output, status = run_script(@linked, "worktree", "setup", variables: { "PORT" => nil })
     assert status.success?, output
-    port = output[/http:\/\/localhost:(\d+)/, 1]
+    port = output[%r{http://#{Regexp.escape(service_name(@linked))}\.localhost:(\d+)}, 1]
     assert_includes 10_000...30_000, port.to_i
     assert_empty calls(@linked).grep(/portless/)
     assert_equal port, run_script(@linked, "worktree", "server", variables: { "PORT" => nil }).first.strip
@@ -318,6 +321,77 @@ class SetupTest < Minitest::Test
     refute File.exist?(File.join(@linked, "calls"))
   end
 
+  def test_unique_hostnames_and_secondary_ports
+    settings = { "server" => { "services" => %w[vite api-docs] } }
+    [ @main, @linked ].each { |root| prepare(root, settings) }
+    assert_equal "localhost", URI(Railtree::Workspace.new(@main).info.fetch("url")).host
+    info = Railtree::Workspace.new(@linked).info
+    assert_equal "#{service_name(@linked)}.localhost", URI(info.fetch("url")).host
+    assert_equal %w[vite api-docs], info.fetch("services").keys
+    script(@linked, "dev", 'puts ENV.fetch("API_DOCS_PORT")')
+    free = TCPServer.open("127.0.0.1", 0) { |s| s.local_address.ip_port.to_s }
+    output, status = run_script(@linked, "worktree", "server", variables: { "API_DOCS_PORT" => free })
+    assert status.success?, output
+    assert_equal free, output.strip
+    output, status = run_script(@linked, "worktree", "server", variables: { "VITE_PORT" => free, "PORT" => free })
+    refute status.success?
+    assert_includes output, "both use port"
+    TCPServer.open("127.0.0.1", 0) do |server|
+      output, status = run_script(@linked, "worktree", "server", variables: { "VITE_PORT" => server.local_address.ip_port.to_s })
+      refute status.success?
+      assert_includes output, "VITE_PORT"
+    end
+  end
+
+  def test_rejects_unsafe_environments_before_any_application_command
+    prepare(@linked)
+    prepare(@main)
+    %w[production staging].each do |env|
+      %w[setup up server reset].each do |command|
+        _, status = run_script(@linked, "worktree", command, variables: { "RAILS_ENV" => env })
+        refute status.success?
+      end
+    end
+    refute run_script(@main, "worktree", "setup", "--reset").last.success?
+    refute run_script(@linked, "worktree", "up", "--reset", variables: { "RAILS_ENV" => "test" }).last.success?
+    assert_empty calls(@linked)
+    assert_empty calls(@main)
+  end
+
+  def test_non_pruning_replacement_needs_explicit_adoption
+    prepare(@linked)
+    assert run_script(@linked, "worktree", "setup").last.success?
+    git(@main, "worktree", "remove", "--force", @linked)
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    prepare(@linked)
+    %w[setup server reset hook].each do |command|
+      output, status = run_script(@linked, "worktree", command)
+      refute status.success?, output
+      assert_includes output, "Previous checkout"
+    end
+    assert_empty calls(@linked)
+    refute run_script(@linked, "worktree", "adopt", "wrong").last.success?
+    assert run_script(@linked, "worktree", "adopt", Railtree::GitWorktree.new(@linked).identity).last.success?
+    assert run_script(@linked, "worktree", "setup").last.success?
+  end
+
+  def test_setup_does_not_clobber_global_stdout
+    prepare(@linked, "database" => false, "server" => { "portless" => false })
+    captured = StringIO.new
+    previous = $stdout
+    $stdout = captured
+    begin
+      out = StringIO.new
+      err = StringIO.new
+      Railtree::Workspace.new(@linked, environment: { "RAILS_ENV" => "development", "RAILS_MASTER_KEY" => "key" }, stdout: out, stderr: err)
+        .setup(agent_hook: true)
+      assert_same captured, $stdout
+      assert_includes out.string, "App URL:"
+    ensure
+      $stdout = previous
+    end
+  end
+
   private
     def prepare(path, settings = {})
       %w[bin config].each { |directory| FileUtils.mkdir_p(File.join(path, directory)) }
@@ -326,7 +400,7 @@ class SetupTest < Minitest::Test
       script(path, "worktree", <<~RUBY)
         $LOAD_PATH.unshift #{LIB.inspect}
         require "railtree/cli"
-        Railtree::CLI.new(File.expand_path("..", __dir__)).run(ARGV)
+        Railtree::CLI.start(File.expand_path("..", __dir__), ARGV)
       RUBY
       %w[setup rails dev].each do |command|
         script(path, command, <<~RUBY)

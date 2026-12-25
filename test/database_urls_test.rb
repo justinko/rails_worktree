@@ -243,6 +243,15 @@ class DatabaseUrlsTest < Minitest::Test
     assert_equal @scratch, run_ok(@linked, "runner", CURRENT, script: "bin/rails", env: @env).strip
   end
 
+  def test_doctor_does_not_enable_native_overrides_in_its_internal_runner
+    allow_native("primary")
+    output, status = run_app(@linked, "doctor", "--json", env: @env)
+    refute status.success?, output
+    refute_includes output, @scratch
+    errors = JSON.parse(output).fetch("checks").select { |item| item["status"] == "error" }
+    assert_equal ["rails"], errors.map { |item| item["check"] }
+  end
+
   def test_custom_setup_cannot_enable_native_overrides_in_a_child_runner
     write_config(@linked, "name" => @app, "database" => { "url_overrides" => [ "primary" ] },
       "setup" => { "command" => [ "bin/custom" ] })
@@ -354,14 +363,14 @@ class DatabaseUrlsTest < Minitest::Test
     env = { "QUEUE_DATABASE_URL" => @url }
     command = [ @linked, COMMAND, "--roles=queue", "runner" ]
     operations = <<~'APP'
-      require "railtree/database_cloner"
+      require "railtree/postgresql/cloner"
       require "railtree/seeded_template"
       [
-        -> { Railtree::DatabaseCloner.new.run },
-        -> { Railtree::SeededTemplate.new.run("refresh") },
-        -> { Railtree::Databases.reset! },
-        -> { Railtree::Databases.new(Railtree.identity).register_setup },
-        -> { Railtree::Registry.new(Railtree.current, Railtree.config).run("archive") },
+        -> { Railtree::PostgreSQL::Cloner.new.run },
+        -> { Railtree::SeededTemplate.new.refresh },
+        -> { Railtree::PostgreSQL::Workflow.reset! },
+        -> { Railtree::PostgreSQL::Cleaner.new(Railtree.identity).register_setup },
+        -> { Railtree::Registry.new(Railtree.current, Railtree.config).candidates("archive") },
         -> { Rails.application.load_tasks }
       ].each do |operation|
         operation.call

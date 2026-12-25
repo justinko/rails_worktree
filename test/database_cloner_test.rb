@@ -92,6 +92,39 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes File.read(@events), "detached"
   end
 
+  def test_reused_path_defers_cleanup_until_the_clone_reset_is_ready
+    register_linked
+    create(@target, token: "previous")
+    create(@source, token: "main")
+    original = File.read(@store.registry_path)
+    remove_linked
+    git(@main, "worktree", "add", "--detach", @linked)
+    write_app(@linked)
+    env = { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" }
+
+    connection(@source) do
+      output, status = run_app(@linked, "reset", "--strategy=clone", env:)
+      refute status.success?, output
+      assert_includes output, "is in use"
+    end
+    refute File.exist?(@events)
+    assert_equal "previous", token(@target)
+    assert_equal original, File.read(@store.registry_path)
+
+    output, status = run_app(@linked, "setup", "--reset", "--strategy=clone", env: env.merge("PREPARE_CLONE" => "fail"))
+    refute status.success?, output
+    assert_includes output, "preparation failed"
+    refute File.exist?(@events)
+    assert_equal "previous", token(@target)
+    assert_equal original, File.read(@store.registry_path)
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    run_ok(@linked, "reset", "--strategy=clone", env:)
+    assert_equal "previous\nsetup\n", File.read(@events)
+    assert_equal "detached", token(@target)
+    assert_equal "main", token(@source)
+  end
+
   def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
     enable_cloning(%w[primary queue], prune: false)
     queue = database("development_queue", nil)
@@ -129,10 +162,10 @@ class DatabaseClonerTest < Minitest::Test
     start_autovacuum(@target)
     target_oid = @admin.exec_params("SELECT oid FROM pg_catalog.pg_database WHERE datname = $1", [ @target ]).getvalue(0, 0).to_i
     script = <<~RUBY
-      require "railtree/adapters/postgresql"
-      adapter = Railtree::Adapters::PostgreSQL.new(ActiveRecord::Base.connection_db_config.configuration_hash)
-      adapter.connect("postgres") do |db|
-        adapter.verify_temporary!(db, #{@target.inspect}, #{target_oid})
+      require "railtree/postgresql/client"
+      client = Railtree::PostgreSQL::Client.new(ActiveRecord::Base.connection_db_config.configuration_hash)
+      client.connect("postgres") do |db|
+        client.verify_temporary!(db, #{@target.inspect}, #{target_oid})
       end
     RUBY
     run_ok(@linked, "runner", script, script: "bin/rails")
@@ -533,7 +566,7 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes output, "Cannot run before_database_drop"
     assert_equal "setup\n", File.read(@events)
     assert_equal "shared", token(@target)
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     run_ok(@main, "prune")
     refute_includes names, @target
     assert_equal "shared", token(@source)

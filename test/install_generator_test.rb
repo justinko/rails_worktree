@@ -26,7 +26,8 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal "/log/*\n", File.read(file(".gitignore"))
     refute_includes File.read(file(".claude/settings.json")), "hooks"
     settings = YAML.safe_load_file(file("config/railtree.yml"))
-    refute settings.key?("server")
+    assert_equal "worktree", settings.dig("server", "hostname")
+    assert_equal Railtree::Config::ISOLATION_DEFAULTS, settings.fetch("isolation")
     refute settings.key?("database")
     File.write(file("bin/worktree"), "custom setup")
     File.write(file("config/railtree.yml"), "name: saved")
@@ -92,7 +93,7 @@ class InstallGeneratorTest < Minitest::Test
     refute File.exist?(file("bin/dev"))
     assert_equal true, settings.dig("server", "portless")
     assert_includes File.read(file("bin/worktree")), 'require "railtree/cli"'
-    assert_includes File.read(file("bin/worktree")), "Railtree::CLI.new"
+    assert_includes File.read(file("bin/worktree")), "Railtree::CLI.start"
     assert_includes File.read(file("orca.yaml")), "bin/worktree setup"
     refute_includes File.read(file("orca.yaml")), "archive"
     refute settings.dig("database", "prune")
@@ -127,11 +128,31 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal 1, File.read(file(".gitignore")).scan("/.claude/worktrees/").size
   end
 
+  def test_rejects_invalid_worktree_hostnames_before_writing_files
+    [ "shop_", "a" * 64 ].each do |name|
+      error = assert_raises(SystemExit) { generate("--app-name", name, "--codex") }
+      refute error.success?
+      assert_includes error.message, "--app-name"
+      refute File.exist?(file("config/railtree.yml"))
+      refute File.exist?(file("bin/worktree"))
+      refute File.exist?(file(".codex/environments/environment.toml"))
+    end
+    generate("--app-name", "a" * 63)
+    assert_equal "a" * 63, Railtree::Config.load(@root).name
+  end
+
   def test_app_name_option
     generate("--app-name", "kur", "--codex")
 
     assert_equal "kur", YAML.safe_load_file(file("config/railtree.yml")).fetch("name")
     assert_includes File.read(file(".codex/environments/environment.toml")), 'name = "kur"'
+  end
+
+  def test_default_app_name_strips_leading_and_trailing_underscores
+    trailing = File.join(File.dirname(@root), "-my-app-")
+    FileUtils.mkdir_p(trailing)
+    capture_io { Railtree::Generators::InstallGenerator.start([], destination_root: trailing) }
+    assert_equal "my_app", Railtree::Config.load(trailing).name
   end
 
   def test_claude_hook_runs_the_session_worktree_setup
