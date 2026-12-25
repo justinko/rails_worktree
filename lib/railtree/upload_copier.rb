@@ -64,13 +64,14 @@ module Railtree
         table = ActiveStorage::Blob.table_name
         return unless connection.table_exists?(table)
         quoted_table = connection.quote_table_name(table)
+        quoted_pk = connection.quote_column_name(connection.primary_key(table) || "id")
 
         last_id = nil
         loop do
           rows = connection.select_rows(<<~SQL)
-            SELECT id, key, service_name FROM #{quoted_table}
-            #{"WHERE id > #{connection.quote(last_id)}" if last_id}
-            ORDER BY id LIMIT #{BATCH_SIZE}
+            SELECT #{quoted_pk}, key, service_name FROM #{quoted_table}
+            #{"WHERE #{quoted_pk} > #{connection.quote(last_id)}" if last_id}
+            ORDER BY #{quoted_pk} LIMIT #{BATCH_SIZE}
           SQL
           rows.each do |_, key, name|
             disk = @disks.fetch(name) { @disks[name] = local_disk(name) }
@@ -96,7 +97,7 @@ module Railtree
       def local_disk(name)
         # Mirrors read from their primary. Fetching the mirror itself would
         # instantiate all its destinations, including remote services.
-        @settings ||= Rails.application.config.active_storage.service_configurations.with_indifferent_access
+        @settings ||= (Rails.application.config.active_storage.service_configurations || {}).with_indifferent_access
         visited = []
         while @settings.dig(name, "service") == "Mirror"
           raise Error, "Circular Active Storage mirror #{name}" if visited.include?(name)
@@ -123,7 +124,7 @@ module Railtree
 
       def check_file(source, target)
         original = file_stat(@main, source)
-        existing = file_stat(@tree.root, target)
+        existing = file_stat(@tree.root, target, check_writable: true)
         if !original
           @missing += 1
         elsif existing
@@ -140,7 +141,9 @@ module Railtree
 
       # Walk from the checkout root, including the app directory in a monorepo.
       # A realpath check on the final file alone would miss dangling symlinks.
-      def file_stat(root, path)
+      # When checking a destination path, also verify the deepest existing
+      # parent directory is writable before dropping databases on reset.
+      def file_stat(root, path, check_writable: false)
         raise Error, "Upload outside checkout" unless path.start_with?("#{root}/")
         current = root
         path.delete_prefix("#{root}/").split("/").each do |part|
@@ -152,7 +155,7 @@ module Railtree
           return stat if current == path && stat.file?
           raise Error, "Unexpected upload path #{current}" unless current != path && stat.directory?
         rescue Errno::ENOENT
-          if root == @tree.root && !File.writable?(parent)
+          if check_writable && !File.writable?(parent)
             raise Error, "Cannot write local uploads in #{parent}"
           end
           return nil

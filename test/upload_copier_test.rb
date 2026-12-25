@@ -127,14 +127,28 @@ class UploadCopierTest < Minitest::Test
     refute File.exist?(path(@linked, "bbbb", "covers"))
   end
 
-  def test_reads_the_configured_blob_table_on_the_temporary_connection
+  def test_reads_the_configured_blob_table_and_primary_key_on_the_temporary_connection
     add_upload("aaaa", "custom table")
-    connection(@source) { |db| db.exec('ALTER TABLE active_storage_blobs RENAME TO "ShopBlobs"') }
+    connection(@source) do |db|
+      db.exec('ALTER TABLE active_storage_blobs RENAME COLUMN id TO blob_id')
+      db.exec('ALTER TABLE active_storage_blobs RENAME TO "ShopBlobs"')
+    end
     initializer(<<~'RUBY')
-      Rails.application.config.after_initialize { ActiveStorage::Blob.table_name = "ShopBlobs" }
+      Rails.application.config.after_initialize do
+        ActiveStorage::Blob.table_name = "ShopBlobs"
+        ActiveStorage::Blob.primary_key = "blob_id"
+      end
     RUBY
     assert_includes run_ok(@linked, "setup"), "Copied 1 local upload"
     assert_equal "custom table", File.read(path(@linked, "aaaa"))
+  end
+
+  def test_handles_nil_service_configurations_without_error
+    add_upload("aaaa", "unused")
+    File.write(File.join(@linked, "config/storage.yml"), "# no services configured\n")
+    output = run_ok(@linked, "setup")
+    refute_includes output, "local upload"
+    refute File.exist?(path(@linked, "aaaa"))
   end
 
   def test_nested_app_and_concurrent_setup_only_copy_once

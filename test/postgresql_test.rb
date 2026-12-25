@@ -43,7 +43,7 @@ class PostgreSQLTest < Minitest::Test
     script = <<~'APP'
       require "railtree/databases"
       ids = [Resource.first.id]
-      Rails.application.config.railtree.before_database_drop = ->(_connection) { ids << Resource.first.id }
+      Rails.application.config.railtree.before_database_drop = -> { ids << Resource.first.id }
       Railtree::Databases.run("prune")
       puts JSON.generate(ids << Resource.first.id)
     APP

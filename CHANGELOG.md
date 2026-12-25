@@ -25,8 +25,6 @@
   and `server.port_range`.
 - Rename `config.railtree.mailer` to `config.railtree.mailer_urls` and
   `config.railtree.session_store` to `config.railtree.session_cookie`.
-- Always pass the target primary connection to `config.railtree.before_database_drop`.
-  Lambdas that only use models can declare an unused `_connection` parameter.
 - Shorten the worktree identity slug from 12 to 8 characters (`<slug8>_<hash8>`,
   max 17 bytes) and insert `_<identity>` before trailing `_development`/`_test`
   suffixes on non-conventional database names instead of duplicating the environment name.
@@ -45,7 +43,8 @@
   `railtree:pre_setup`) and track newly created empty databases via PostgreSQL OID diffs.
 - Detect Git worktrees in pure Ruby by reading `.git` and `commondir` directly,
   avoiding a `git rev-parse` subprocess spawn on every development and test Rails boot.
-- Support `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
+- Support optional `(connection)` argument in `config.railtree.before_database_drop`,
+  `dbconsole` in `bin/worktree exec`, `--dry-run` in `bin/worktree prune`, and
   `bin/worktree info [--json]`.
 - Add `Railtree.linked?`, `Railtree.namespace(key, separator: "_")`, and
   `Railtree.port(service = nil, root: nil)` (with deterministic secondary service

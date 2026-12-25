@@ -12,34 +12,36 @@ module Railtree
       DatabaseUrls.require_isolation!
       roles = selected_roles
       @server = nil
-      if block_given?
-        roles = reset_primary(roles) do
-          yield
-          register_setup
-        end
-      else
-        if Railtree.config.clone_on_busy == "fail"
-          each_role(roles) { |adapter, role| check_source!(adapter, role) }
-        end
-        register_setup
+      if Railtree.config.clone_on_busy == "fail"
+        each_role(roles) { |adapter, role| check_source!(adapter, role) }
       end
+      register_setup
       each_role(roles) { |adapter, role| copy(adapter, role) }
     end
 
-    private
-      # Validate secondary sources first. Keep the prepared primary through
-      # cleanup so the hook runs once, on the exact copy we publish.
-      def reset_primary(roles, &cleanup)
-        primary, others = roles.partition { |role| role.name == "primary" }
-        each_role(others) { |adapter, role| check_source!(adapter, role, reset: true) }
-        if primary.empty?
-          cleanup.call
-        else
-          each_role(primary) { |adapter, role| copy(adapter, role, &cleanup) }
-        end
-        others
-      end
+    # Validate secondary sources first, then keep the prepared primary through
+    # cleanup so prepare_primary_clone and upload validation run once on the
+    # exact copy we publish.
+    def reset(&cleanup)
+      DatabaseUrls.require_isolation!
+      roles = selected_roles
+      @server = nil
+      primary, others = roles.partition { |role| role.name == "primary" }
+      each_role(others) { |adapter, role| check_source!(adapter, role, reset: true) }
 
+      run_cleanup = -> {
+        cleanup.call
+        register_setup
+      }
+      if primary.empty?
+        run_cleanup.call
+      else
+        each_role(primary) { |adapter, role| copy(adapter, role, reset: true, &run_cleanup) }
+      end
+      each_role(others) { |adapter, role| copy(adapter, role) }
+    end
+
+    private
       def register_setup
         @server = Databases.new(Railtree.identity, server: @server).register_setup if Railtree.config.prune?
       end
@@ -80,11 +82,11 @@ module Railtree
         roles
       end
 
-      def copy(adapter, role, &cleanup)
+      def copy(adapter, role, reset: false, &cleanup)
         source = Railtree.config.database("development", role.name)
         target = role.database
         source_oid = adapter.connect("postgres") do |connection|
-          if !cleanup && adapter.database(connection, target)
+          if !reset && adapter.database(connection, target)
             puts "Keeping existing #{target}"
             return
           end

@@ -390,7 +390,7 @@ to clear references to resources owned by the source.
 config.railtree.prepare_primary_clone = ->(connection) {
   connection.execute("UPDATE photos SET storage_key = NULL")
 }
-config.railtree.before_database_drop = ->(_connection) { Photo.delete_stored_images }
+config.railtree.before_database_drop = -> { Photo.delete_stored_images }
 ```
 
 Railtree runs `prepare_primary_clone` once on the verified temporary primary,
@@ -561,10 +561,12 @@ with an exclusive lock and atomic writes. Per-checkout instance and clone state 
 ### Before dropping databases
 
 To release resources recorded in the development primary, set a callback in
-`config/environments/development.rb`. Railtree passes the target worktree's primary
-database connection to the callback.
+`config/environments/development.rb`. It accepts either zero arguments (using
+`ActiveRecord::Base` bound to the target worktree) or a single `connection` argument:
 
 ```ruby
+config.railtree.before_database_drop = -> { Photo.delete_stored_images }
+# or:
 config.railtree.before_database_drop = ->(connection) {
   keys = connection.select_values("SELECT storage_key FROM photos WHERE storage_key IS NOT NULL")
   StorageClient.delete_all(keys)

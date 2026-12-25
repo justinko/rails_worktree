@@ -91,7 +91,7 @@ module Railtree
         SeededTemplate.new.run("validate")
       when "clone"
         require_relative "database_cloner"
-        return DatabaseCloner.new.run { drop_for_reset!(roles) }
+        return DatabaseCloner.new.reset { drop_for_reset!(roles) }
       end
       drop_for_reset!(roles)
       prepare_copy! if Railtree.config.copy?
@@ -286,7 +286,7 @@ module Railtree
 
       def invoke_callback(callback, connection)
         reset_models
-        callback.call(connection)
+        callback.arity.zero? ? callback.call : callback.call(connection)
       ensure
         reset_models
       end
