@@ -8,7 +8,7 @@ module Railtree
       ports.each { |key, port| check_port(port, key) }
       variables = ports.transform_values(&:to_s)
       if config.server.portless?
-        Portless.run(config.service_name(worktree), *command, environment: variables)
+        Portless.run(config.service_name(worktree), *command, environment: variables, explicit: !config.server.service_name.nil?)
       else
         exec(variables, *command)
       end

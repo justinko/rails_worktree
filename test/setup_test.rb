@@ -179,6 +179,41 @@ class SetupTest < Minitest::Test
     end
   end
 
+  def test_portless_service_name_is_shared_by_setup_info_and_server
+    identity = Railtree::GitWorktree.new(@linked).identity
+    [ @main, @linked ].each do |path|
+      server = { "portless" => true, "service_name" => " HTTPS://API.123app.localhost/orders ", "command" => %w[bin/rails server] }
+      prepare(path, "name" => "app123", "server" => server)
+      name = path == @main ? "api.123app" : "#{identity.tr("_", "-")}.api.123app"
+      url = "https://#{name}.localhost"
+
+      output, status = run_script(path, "worktree", "setup")
+      assert status.success?, output
+      assert_includes output, "App URL: #{url}"
+      assert_includes calls(path), "portless get #{name} --no-worktree"
+
+      output, status = run_script(path, "worktree", "info", "--json")
+      assert status.success?, output
+      info = JSON.parse(output)
+      assert_equal "app123", info.fetch("app")
+      assert_equal name, info.fetch("service_name")
+      assert_equal url, info.fetch("url")
+      database = path == @main ? "app123_development" : "app123_#{identity}_development"
+      assert_equal database, info.dig("database", "conventional_estimates", "development")
+
+      output, status = run_script(path, "worktree", "server", "--", "--pid", "tmp/server pid")
+      assert status.success?, output
+      assert_equal [ "--name", name, "bin/rails", "server", "--pid", "tmp/server pid" ], JSON.parse(File.read(File.join(path, "calls.argv")))
+    end
+  end
+
+  def test_portless_service_name_can_match_a_subcommand
+    prepare(@main, "server" => { "portless" => true, "service_name" => "run" })
+    output, status = run_script(@main, "worktree", "server")
+    assert status.success?, output
+    assert_equal [ "portless --name run bin/dev" ], calls(@main)
+  end
+
   def test_linked_output_names_isolated_databases_and_notes
     prepare(@linked, "database" => { "prune" => true }, "setup" => { "notes" => [ "Start jobs: bin/jobs" ] })
 

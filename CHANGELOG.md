@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Set `server.service_name` with `server.portless: true` to choose a development
+  hostname independently of the app's `name`. Linked worktrees keep their
+  checkout prefix. Database names, queue prefixes and session cookie keys
+  stay the same.
+
 ## 1.1.0
 
 - Set `database.server_url_overrides: [primary]` to let a linked development

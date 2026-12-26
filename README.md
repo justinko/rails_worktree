@@ -58,6 +58,35 @@ subdomains of localhost, set `server.hostname: localhost` and use
 application cookies. Different ports alone share cookies. Portless takes precedence
 when enabled.
 
+### Choose a Portless service name
+
+By default, Railtree uses the app's `name` with underscores changed to hyphens.
+Set `server.service_name` to choose a different development hostname, for example
+one that starts with a digit. This setting requires `server.portless: true`.
+
+```yaml
+# config/railtree.yml
+name: app123
+
+server:
+  portless: true
+  service_name: 123app
+  command: [bin/rails, server]
+```
+
+With Portless's default domain, the main checkout uses `123app.localhost` and
+a linked checkout uses a host like `feature-a1b2c3d4.123app.localhost`.
+The main development database remains `app123_development`. Changing the
+service name leaves database names, queue prefixes, session cookie keys and
+other resource namespaces unchanged.
+
+You can also use dotted names like `api.123app`. Quote numeric names such as
+`"123"` so YAML reads them as strings. Railtree trims whitespace, lowercases
+the host and removes any HTTP(S) scheme, path and `.localhost` suffix before
+adding the checkout prefix. Portless resolves the final URL.
+
+### Secondary servers
+
 For secondary servers, list service names in `server.services`. For example,
 `services: [vite, api-docs]` exports `VITE_PORT` and `API_DOCS_PORT` to your
 launcher. Supply those variables to override the defaults. Railtree checks
@@ -624,6 +653,7 @@ server:
   hostname: worktree # or localhost
   services: [] # e.g. [vite]
   portless: false
+  # service_name: 123app # requires portless: true
   port_range: [10000, 29999]
   # command: [bin/foreman, start, -f, Procfile.dev]
 

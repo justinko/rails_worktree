@@ -4,6 +4,18 @@ module Railtree
 
     INSTALLATION = "Portless is enabled for this app. Install Node.js 24+ and run npm install -g portless."
 
+    # Normalize before adding the checkout prefix. Portless handles the proxy's
+    # configured suffixes and length limits when resolving the full hostname.
+    def self.normalize_service_name(value)
+      raise Error, "server.service_name must be a string" unless value.is_a?(String)
+
+      name = value.strip.sub(%r{\Ahttps?://}i, "").partition("/").first.downcase.delete_suffix(".localhost")
+      unless name.match?(/\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\z/) && !name.include?("..")
+        raise Error, "server.service_name must be a Portless hostname using letters, digits, hyphens and dots"
+      end
+      name
+    end
+
     def self.url(name, environment: ENV)
       url = environment["PORTLESS_URL"]
       return url unless url.nil? || url.empty?
@@ -16,8 +28,10 @@ module Railtree
       raise Error, INSTALLATION
     end
 
-    def self.run(name, *command, environment: {})
-      exec environment, "portless", name, *command
+    def self.run(name, *command, environment: {}, explicit: false)
+      # An explicit name can also be a Portless command, such as "run".
+      args = explicit ? [ "--name", name ] : [ name ]
+      exec environment, "portless", *args, *command
     rescue Errno::ENOENT
       raise Error, INSTALLATION
     end
