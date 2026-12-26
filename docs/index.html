@@ -212,6 +212,7 @@ bin/worktree</code></pre>
         <details>
           <summary>Can I use a scratch database for one command?</summary>
           <p>In a linked worktree, run <code>DATABASE_URL=postgresql://localhost/scratch bin/worktree exec console</code>. To use <code>bin/rails console</code>, <code>runner</code>, or <code>dbconsole</code> directly, <a href="https://github.com/justinko/railtree#use-native-rails-commands">list the allowed roles in <code>database.url_overrides</code></a>. Supply URLs inline and use read-only credentials for reporting.</p>
+          <p>For a <a href="https://github.com/justinko/railtree#use-another-database-for-a-development-server">development server</a>, set <code>database.server_url_overrides: [primary]</code> separately. Run <code>DATABASE_URL=postgresql://localhost/scratch bin/rails server</code> or use a launcher that boots Rails from <code>config.ru</code>. Requests can write to that database.</p>
         </details>
         <details>
           <summary>Do I have to change my Rails configuration?</summary>

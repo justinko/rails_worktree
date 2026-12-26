@@ -22,8 +22,11 @@ module Railtree
         load File.expand_path("bin/rails")
       end
 
-      def activate_native!(roles)
-        return if current || roles.empty? || Env.managing? || !native_command?
+      def activate_native!(database)
+        return if current || Env.managing?
+        return if database.url_overrides.empty? && database.server_url_overrides.empty?
+
+        roles = native_roles(database)
 
         selected = roles.select do |role|
           url = url_for(role)
@@ -67,15 +70,32 @@ module Railtree
         # Rails consumes the command name before loading the application.
         # Require an executing Rails command, not just a loaded command class
         # or a matching argument to some other command.
-        def native_command?
+        def native_roles(database)
           root = Gem.loaded_specs["railties"]&.full_gem_path
-          return false unless root
+          return [] unless root
 
-          root = File.realpath(root)
-          paths = COMMANDS.map { |name| "#{root}/lib/rails/commands/#{name}/#{name}_command.rb" }
-          caller_locations.any? { |frame| frame.base_label == "perform" && paths.include?(frame.absolute_path) }
+          commands = "#{File.realpath(root)}/lib/rails/commands"
+          frames = caller_locations
+          paths = frames.filter_map { |frame| frame.absolute_path if frame.base_label == "perform" }
+          if COMMANDS.any? { |name| paths.include?("#{commands}/#{name}/#{name}_command.rb") }
+            return database.url_overrides
+          end
+          return [] unless Rails.env.development? && database.server_url_overrides.any?
+
+          return database.server_url_overrides if paths.include?("#{commands}/server/server_command.rb") || rack_boot?(frames)
+          []
         rescue SystemCallError
-          false
+          []
+        end
+
+        # Rack launchers can evaluate config.ru with a relative filename and
+        # no absolute_path. Match only the application's own rackup file.
+        def rack_boot?(frames)
+          rackup = Rails.root.join("config.ru")
+          rackup.file? && frames.any? do |frame|
+            path = frame.absolute_path || frame.path
+            path && File.basename(path) == "config.ru" && File.absolute_path(path) == rackup.to_s
+          end
         end
     end
 

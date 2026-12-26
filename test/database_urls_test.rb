@@ -197,6 +197,53 @@ class DatabaseUrlsTest < Minitest::Test
     reject(/Worktree database/, @linked, "test", "test/boot_test.rb", script: "bin/rails")
   end
 
+  def test_direct_rack_boot_uses_only_server_roles
+    write_config(@linked, "name" => @app, "database" => { "url_overrides" => ["queue"], "server_url_overrides" => ["primary"] })
+    File.write(File.join(@linked, "config.ru"), <<~'RACK')
+      require_relative "config/environment"
+      run lambda { |env|
+        abort if ENV["DATABASE_URL"] || Bundler.original_env["DATABASE_URL"]
+        abort if ActiveRecord::Base.connection_db_config.database_tasks?
+        [200, {}, [ActiveRecord::Base.connection.current_database]]
+      }
+    RACK
+    launcher = <<~'RUBY'
+      require "rack"
+      app = Rack::Builder.parse_file(ARGV.fetch(0))
+      puts Rack::MockRequest.new(app).get("/").body
+    RUBY
+    ["config.ru", File.join(@linked, "config.ru")].each do |path|
+      output = run_ok(@linked, launcher, path, script: "-e", env: @env)
+      assert_equal ["Railtree: database URL overrides active for primary", @scratch], output.lines.map(&:strip)
+    end
+    reject(/Worktree database/, @linked, launcher, "config.ru", script: "-e", env: { "QUEUE_DATABASE_URL" => @url })
+    reject(/Worktree database/, @linked, "runner", CURRENT, script: "bin/rails")
+    allow_native("primary")
+    reject(/Worktree database/, @linked, launcher, "config.ru", script: "-e")
+  end
+
+  def test_server_overrides_require_a_development_server_boot
+    write_config(@linked, "name" => @app, "database" => { "server_url_overrides" => ["primary"] })
+    File.write(File.join(@linked, "config.ru"), 'require_relative "config/environment"; run Rails.application')
+    File.write(File.join(@linked, "config/config.ru"), 'require_relative "environment"; run Rails.application')
+    launcher = 'require "rack"; Rack::Builder.parse_file(ARGV.fetch(0))'
+    reject(/Worktree database/, @linked, launcher, "config/config.ru", script: "-e")
+    reject(/Worktree database/, @linked, 'require_relative "config/environment"', "server", "config.ru", script: "-e")
+    [ { "RAILS_ENV" => "test" }, { "RAILTREE_SETUP" => "1" }, { "RAILTREE_MANAGEMENT" => "1" } ].each do |flags|
+      reject(/Worktree database/, @linked, launcher, "config.ru", script: "-e", env: @env.merge(flags))
+    end
+    reject(/connection details only/, @linked, "up")
+  end
+
+  def test_rails_server_does_not_use_console_roles_or_test_overrides
+    # Stop even if boot unexpectedly succeeds, before starting a listener.
+    File.write(File.join(@linked, "config.ru"), 'require_relative "config/environment"; abort "unexpected server boot"')
+    allow_native("primary")
+    reject(/Worktree database/, @linked, "server", script: "bin/rails")
+    write_config(@linked, "name" => @app, "database" => { "server_url_overrides" => ["primary"] })
+    reject(/Worktree database/, @linked, "s", "-e", "test", script: "bin/rails", env: @env.merge("RAILS_ENV" => nil))
+  end
+
   def test_native_console_dbconsole_and_aliases
     allow_native("primary", "queue")
     %w[console c].each do |command|

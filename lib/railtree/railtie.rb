@@ -151,7 +151,7 @@ module Railtree
       next unless ENV.keys.any? { |key| key.end_with?("DATABASE_URL") }
       next unless Config.configured?(application.config.root) && Railtree.current && Railtree.config.database.enabled?
 
-      DatabaseUrls.activate_native!(Railtree.config.database.url_overrides)
+      DatabaseUrls.activate_native!(Railtree.config.database)
 
       # Base first resolves an empty configuration, before Rails supplies
       # the application's roles. Only the primary URL applies at that point.

@@ -28,6 +28,7 @@ class ConfigTest < Minitest::Test
     assert_equal false, config.database.prune?
     assert_equal [], config.database.external
     assert_equal [], config.database.url_overrides
+    assert_equal [], config.database.server_url_overrides
     assert_nil config.database.clone
     assert_nil config.database.seeded
   end
@@ -39,14 +40,14 @@ class ConfigTest < Minitest::Test
   end
 
   def test_database_url_overrides_require_a_list_of_role_names
-    config = ->(roles) do
-      Railtree::Config.new("name" => "shop", "database" => { "url_overrides" => roles })
-    end
-    assert_equal %w[primary queue], config.call(%w[primary queue primary]).database.url_overrides
-    assert_empty Railtree::Config.new("name" => "shop", "database" => false).database.url_overrides
-    [ true, nil, "primary", [ 1 ], [ "" ], [ "QUEUE" ], [ "bad-role" ] ].each do |roles|
-      error = assert_raises(Railtree::Error) { config.call(roles) }
-      assert_includes error.message, "database.url_overrides"
+    %w[url_overrides server_url_overrides].each do |key|
+      config = ->(roles) { Railtree::Config.new("name" => "shop", "database" => { key => roles }) }
+      assert_equal %w[primary queue], config.call(%w[primary queue primary]).database.public_send(key)
+      assert_empty Railtree::Config.new("name" => "shop", "database" => false).database.public_send(key)
+      [ true, nil, "primary", [ 1 ], [ "" ], [ "QUEUE" ], [ "bad-role" ] ].each do |roles|
+        error = assert_raises(Railtree::Error) { config.call(roles) }
+        assert_includes error.message, "database.#{key}"
+      end
     end
   end
 

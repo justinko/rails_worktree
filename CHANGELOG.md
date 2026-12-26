@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Set `database.server_url_overrides: [primary]` to let a linked development
+  server use a database URL with `bin/rails server` or a launcher that boots
+  Rails from `config.ru`. Existing `database.url_overrides` settings still apply
+  only to console, runner, and dbconsole. Thanks to [Janko Marohnić](https://github.com/janko)
+  for [suggesting server support](https://github.com/justinko/railtree/pull/28#issuecomment-8077563168).
 - Pass arguments to the server with `bin/worktree server -- --binding 127.0.0.1`.
   Railtree reserves environment and port options so the server stays in development
   and uses the port assigned by Railtree or Portless.

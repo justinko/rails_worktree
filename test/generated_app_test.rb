@@ -123,6 +123,7 @@ class GeneratedAppTest < Minitest::Test
     allow_native_primary
     output = run_ok(@linked, "bin/rails", "runner", "puts ActiveRecord::Base.connection.current_database")
     assert_equal "main_#{identity}_test", output.lines.last.strip
+    check_server_overrides("main_#{identity}_test")
     @env.delete("PRIMARY_DATABASE_URL")
     check_server_databases
   end
@@ -218,6 +219,33 @@ class GeneratedAppTest < Minitest::Test
   end
 
   private
+    def check_server_overrides(expected)
+      require "net/http"
+      File.write(File.join(@linked, "config/routes.rb"), <<~'RUBY')
+        Rails.application.routes.draw do
+          get "/database", to: ->(env) { [200, {}, [ActiveRecord::Base.connection.current_database]] }
+        end
+      RUBY
+      File.write(File.join(@linked, "bin/rack-server"), <<~'RUBY')
+        require "bundler/setup"
+        ARGV.replace(["--no-config", "-b", "tcp://127.0.0.1:#{ENV.fetch('PORT')}", "config.ru"])
+        load Gem.bin_path("puma", "puma")
+      RUBY
+      @servers = {}
+      path = File.join(@linked, Railtree::Config::FILE)
+      config = YAML.safe_load_file(path)
+      config["database"] = { "server_url_overrides" => ["primary"] }
+      [%w[bin/rails server -b 127.0.0.1], %w[bin/rails s -b 127.0.0.1], [RbConfig.ruby, "bin/rack-server"]].each do |command|
+        config["server"]["command"] = command
+        File.write(path, config.to_yaml)
+        port = URI(start_app(@linked)).port
+        response = Net::HTTP.new("127.0.0.1", port, nil).get("/database")
+        assert_equal expected, response.body, command.inspect
+      ensure
+        stop_app(@servers.delete(@linked)) if @servers.key?(@linked)
+      end
+    end
+
     def database_checks(root, success:)
       output, status = Open3.capture2e(@env, "bin/worktree", "doctor", "--json", chdir: root)
       assert_equal success, status.success?, output

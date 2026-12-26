@@ -178,7 +178,7 @@ QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
 
 #### Use native Rails commands
 
-To use `bin/rails` directly, list the roles that may accept database URLs in
+For console, runner, and dbconsole, list the roles that may accept database URLs in
 `config/railtree.yml`. The default is an empty list. No binstub changes are needed.
 
 ```yaml
@@ -199,6 +199,34 @@ invocation**, so prefer inline assignments. `PRIMARY_DATABASE_URL` takes precede
 over `DATABASE_URL`. To select roles explicitly, use `bin/worktree exec` as above.
 Its selection is independent of `database.url_overrides`.
 
+#### Use another database for a development server
+
+To compare two checkouts against the same records or debug a large dataset,
+list the server roles in `config/railtree.yml`. This list defaults to empty
+and is independent of `database.url_overrides`.
+
+```yaml
+database:
+  server_url_overrides: [primary]
+```
+
+In a linked worktree, start a development server with either command.
+
+```sh
+DATABASE_URL=postgresql://localhost/scratch bin/rails server
+DATABASE_URL=postgresql://localhost/scratch bin/worktree server
+```
+
+Railtree recognizes `bin/rails server` (or `s`) and launchers such as Pitchfork
+that boot Rails directly from the app's root `config.ru`. If `bin/dev` starts
+several processes, set the URL on the web process only. Otherwise workers
+and other processes can inherit it before Rails boots.
+
+**Requests can write to the selected database.** Use an inline assignment
+because an exported URL applies to every matching server boot. Restart without
+the URL to return to the worktree database. Run `bin/worktree setup` separately
+without the override.
+
 #### How overrides work
 
 `console`, `runner`, and `dbconsole` support overrides in development or test
@@ -211,16 +239,17 @@ and external database protections still apply. Other roles keep their usual
 targets, including any separate reader for the original writer.
 
 Railtree removes the selected URL variables from the command's environment and
-Bundler's saved environment so child processes don't inherit them, even inside
-`Bundler.with_unbundled_env`. If Bundler would restore a selected URL, Railtree
-stops the command. The parent shell keeps its exported variables.
+Bundler's saved environment so new commands don't inherit them, even inside
+`Bundler.with_unbundled_env`. Forked server workers still use the app's loaded
+database configuration. If Bundler would restore a selected URL, Railtree stops
+the command. The parent shell keeps its exported variables.
 
 If you only need a host or credentials, omit the database name and use ordinary
 Rails commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
 
 Railtree excludes selected roles from database tasks and blocks Rails task
-loading and worktree database management during the command. Servers, tests,
-and Rake tasks keep normal worktree isolation. Run migrations,
+loading and worktree database management during the command. Tests and Rake
+tasks keep normal worktree isolation. Run migrations,
 seeds, tests, setup, resets, copying, template maintenance, and cleanup separately.
 For linked setup and for archive or prune, remove database names and task or
 replica settings from environment URLs before starting.
@@ -616,6 +645,7 @@ database: # or `database: false` to disable isolation
   prune: false
   external: []
   url_overrides: [] # Roles allowed to use database URLs in Rails console, runner, and dbconsole
+  server_url_overrides: [] # Roles allowed to use database URLs in development servers
   # clone:
   #   roles: [primary]
   #   on_busy: fail # fail | dump

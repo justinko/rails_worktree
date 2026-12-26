@@ -16,7 +16,7 @@ module Railtree
     ISOLATION_DEFAULTS = { "cache" => true, "action_cable" => true, "active_job" => true }.freeze
     SERVER_KEYS = %w[portless port_range command hostname services].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes provision].freeze
-    DATABASE_KEYS = %w[strategy prune external url_overrides clone seeded].freeze
+    DATABASE_KEYS = %w[strategy prune external url_overrides server_url_overrides clone seeded].freeze
     CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
 
@@ -62,7 +62,7 @@ module Railtree
       end
     end
 
-    Database = Data.define(:enabled, :strategy, :prune, :external, :url_overrides, :clone, :seeded) do
+    Database = Data.define(:enabled, :strategy, :prune, :external, :url_overrides, :server_url_overrides, :clone, :seeded) do
       def enabled? = enabled
       def fresh? = enabled && strategy == "fresh"
       def clone? = enabled && strategy == "clone"
@@ -269,6 +269,7 @@ module Railtree
             prune: false,
             external: [].freeze,
             url_overrides: [].freeze,
+            server_url_overrides: [].freeze,
             clone: nil,
             seeded: nil
           )
@@ -280,6 +281,7 @@ module Railtree
         prune = validate_boolean!(db.fetch("prune", false), "database.prune")
         external = database_roles(db, "external").freeze
         url_overrides = database_roles(db, "url_overrides").uniq.freeze
+        server_url_overrides = database_roles(db, "server_url_overrides").uniq.freeze
 
         strategy = db.fetch("strategy", "fresh")
         raise Error, "Choose database.strategy: fresh, clone or seeded" unless STRATEGIES.include?(strategy)
@@ -293,6 +295,7 @@ module Railtree
           prune:,
           external:,
           url_overrides:,
+          server_url_overrides:,
           clone:,
           seeded:
         )
