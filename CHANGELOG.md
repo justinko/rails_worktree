@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - Set `server.service_name` with `server.portless: true` to choose a development
   hostname independently of the app's `name`. Linked worktrees keep their
