@@ -57,6 +57,18 @@ class ConfigTest < Minitest::Test
     assert_raises(Railtree::Error) { Railtree::Config.new("name" => "123app", "server" => server) }
   end
 
+  def test_portless_service_name_limits_each_normalized_label_to_63_characters
+    label = "a" * 63
+    server = { "portless" => true, "service_name" => "https://api.#{label}.shop.localhost/orders" }
+    config = Railtree::Config.new("name" => "shop", "server" => server)
+    assert_equal "api.#{label}.shop", config.server.service_name
+
+    server["service_name"] = "a" * 64
+    error = assert_raises(Railtree::Error) { Railtree::Config.new("name" => "shop", "server" => server) }
+    assert_includes error.message, "server.service_name"
+    assert_includes error.message, "63 characters"
+  end
+
   def test_invalid_portless_service_names
     [ nil, false, 123, [], "", " ", "https:///path", "a_b", "a b", "-a", "a-", ".a", "a.", "a..b", "a:80" ].each do |value|
       error = assert_raises(Railtree::Error) do

@@ -80,7 +80,8 @@ The main development database remains `app123_development`. Changing the
 service name leaves database names, queue prefixes, session cookie keys and
 other resource namespaces unchanged.
 
-You can also use dotted names like `api.123app`. Quote numeric names such as
+You can also use dotted names like `api.123app`. Each label between dots can
+have up to 63 characters. Quote numeric names such as
 `"123"` so YAML reads them as strings. Railtree trims whitespace, lowercases
 the host and removes any HTTP(S) scheme, path and `.localhost` suffix before
 adding the checkout prefix. Portless resolves the final URL.

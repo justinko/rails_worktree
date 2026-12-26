@@ -207,6 +207,17 @@ class SetupTest < Minitest::Test
     end
   end
 
+  def test_overlong_portless_label_is_rejected_before_setup_info_or_server_runs
+    prepare(@linked, "server" => { "portless" => true, "service_name" => "api.#{"a" * 64}.shop" })
+    %w[setup info server].each do |command|
+      output, status = run_script(@linked, "worktree", command)
+      refute status.success?, output
+      assert_includes output, "server.service_name"
+      assert_includes output, "63 characters"
+    end
+    assert_empty calls(@linked)
+  end
+
   def test_portless_service_name_can_match_a_subcommand
     prepare(@main, "server" => { "portless" => true, "service_name" => "run" })
     output, status = run_script(@main, "worktree", "server")
