@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Set `database.server_url_overrides: [primary]` to let a linked development
   server use a database URL with `bin/rails server` or a launcher that boots
