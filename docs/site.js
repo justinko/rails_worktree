@@ -1,17 +1,28 @@
-// Sample checkout identities for /code/shop, /code/checkout and /code/receipts.
-const identities = { main: null, checkout: "checkout_1d38a909", receipts: "receipts_638b5017" }
+// Railtree defaults for the sample paths under /code with services: [vite].
+const worktrees = {
+  main: { id: null, port: 3000, vite: 10559 },
+  checkout: { id: "checkout_1d38a909", port: 22553, vite: 27879 },
+  receipts: { id: "receipts_638b5017", port: 24391, vite: 10899 }
+}
+
+// Keep the checkout identity together when a value wraps on narrow screens.
+function showValue(selector, prefix, suffix) {
+  document.querySelector(selector).replaceChildren(prefix, document.createElement("wbr"), suffix)
+}
 
 function showWorktree(name) {
-  const id = identities[name]
+  const { id, port, vite } = worktrees[name]
   const suffix = id ? "_" + id : ""
-  const subdomain = id ? id.replaceAll("_", "-") + "." : ""
+  const scope = `shop_${id || "main"}`
+  const host = id ? id.replaceAll("_", "-") : "localhost"
 
   document.querySelector("#folder").textContent = "/code/" + (id ? name : "shop")
   document.querySelector("#postgres").textContent = `shop${suffix}_development`
-  document.querySelector("#redis").textContent = `shop_${id || "main"}_development:*`
-  document.querySelector("#portless").textContent = `http://${subdomain}shop.localhost:1355`
+  showValue("#redis", scope, "_development:*")
+  showValue("#rails-url", `http://${host}`, id ? `.shop.localhost:${port}` : `:${port}`)
+  document.querySelector("#vite-port").textContent = vite
   document.querySelector("#session").textContent = "_shop_session" + suffix
-  document.querySelector("#queue").textContent = `shop_${id || "main"}_development_default`
+  showValue("#queue", scope, "_development_default")
 
   const track = document.querySelector(".tracks ." + name)
   track.parentElement.append(track)

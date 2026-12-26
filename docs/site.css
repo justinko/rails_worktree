@@ -81,9 +81,9 @@ nav a, .brand, .primary, .text-link { text-decoration: none }
 }
 h1 { font-size: min(6.28vw, 86px); line-height: .99 }
 h1 em { color: var(--red); font-weight: 530 }
-.hero p { font-size: clamp(1.03rem, 1.4vw, 1.2rem); max-width: 25em; margin: 26px 6% 30px 0; line-height: 1.55 }
+.hero p { font-size: clamp(1.03rem, 1.4vw, 1.2rem); max-width: 25em; margin: 26px 6% 30px 0; line-height: 1.55; text-wrap: pretty }
 .train { width: 108%; height: auto; mix-blend-mode: multiply; filter: brightness(1.025); margin-left: -2% }
-.actions { gap: 14px }
+.actions { gap: 24px }
 .primary {
   justify-content: center;
   gap: 18px;
@@ -109,8 +109,6 @@ h1 em { color: var(--red); font-weight: 530 }
   font-size: 1rem;
 }
 .snippet code { padding-block: 3px; white-space: pre-wrap; overflow-wrap: anywhere }
-.gem { min-height: 52px; padding-block: 0; margin: 0; align-items: center; gap: 15px; background: transparent }
-.gem code { font-size: .98rem; font-weight: 500 }
 .copy {
   display: grid;
   place-items: center;
@@ -206,7 +204,7 @@ h1 em { color: var(--red); font-weight: 530 }
 dl div { gap: 10px; padding: 13px 0; border-top: 1px solid #e8e5db }
 dt { font-size: .91rem; font-weight: 530; min-width: 148px; gap: 12px }
 dt svg { width: 18px; height: 18px; color: var(--text) }
-dd { font-size: .85rem; overflow-wrap: anywhere; color: #504e47 }
+dd { font-size: .85rem; overflow-wrap: anywhere; text-wrap: balance; color: #504e47 }
 .explanation { display: grid; grid-template-columns: 1fr 1fr; gap: 8%; margin-top: 36px }
 
 .split {
@@ -219,8 +217,10 @@ dd { font-size: .85rem; overflow-wrap: anywhere; color: #504e47 }
 .split h2 + p { margin-top: 18px }
 .text-link { gap: 6px; margin-top: 18px; font-weight: 580; font-size: .95rem; color: #bc2c16; width: fit-content }
 .text-link:hover { text-decoration: underline }
+.hero .text-link { margin-top: 0 }
+.release { margin-bottom: 18px }
 .instructions h3:not(:first-child) { margin-top: 36px }
-.instructions p, details p { overflow-wrap: anywhere }
+.split p { overflow-wrap: anywhere }
 .agents ul { list-style: none; padding: 0; margin-top: 20px }
 .agents li { display: flex; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line) }
 details { padding: 18px 0 }
@@ -249,7 +249,6 @@ footer nav { font-size: .875rem; gap: 24px }
   h1 { font-size: 7vw }
   .hero p { font-size: 1rem }
   .primary { padding-inline: 16px; gap: 12px }
-  .gem { padding-left: 12px; gap: 4px }
   .explorer { grid-template-columns: 42% 58% }
   .app, .stops label { padding-inline: 12px; gap: 8px; font-size: .9rem }
   .environment { padding-inline: 4% }
@@ -259,9 +258,8 @@ footer nav { font-size: .875rem; gap: 24px }
 @media (min-width: 761px) and (max-width: 880px) {
   dl div { display: block; padding: 8px 0 }
   dd { margin-top: 3px }
-  .actions { gap: 8px }
+  .actions { gap: 16px }
   .primary { padding-inline: 13px; gap: 8px }
-  .gem code { font-size: .9rem }
 }
 @media (max-width: 760px) {
   .wrap { max-width: 560px }
@@ -290,14 +288,13 @@ footer nav { font-size: .875rem; gap: 24px }
 @media (max-width: 510px) {
   .wrap { width: 89% }
   .github span { display: none }
-  .actions { gap: 10px }
-  .primary, .gem { font-size: .9rem; height: 48px; min-height: 48px; padding-inline: 12px; gap: 6px }
-  .gem { padding-right: 3px; gap: 0 }
-  .gem code { font-size: .84rem }
+  .actions { gap: 16px }
+  .primary { font-size: .9rem; height: 48px; padding-inline: 12px; gap: 6px }
+  .actions .text-link { font-size: .9rem }
   .map { padding-inline: 6% }
   dl div { display: block; padding: 10px 0 }
   dd { margin-top: 4px }
-  .snippet:not(.gem) { padding: 10px 4px 10px 12px; font-size: .91rem }
+  .snippet { padding: 10px 4px 10px 12px; font-size: .91rem }
 }
 @media (max-width: 370px) {
   header nav { gap: 12px; font-size: .78rem }

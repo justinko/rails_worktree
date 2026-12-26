@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Railtree — Full isolation for every Rails worktree</title>
-  <meta name="description" content="Run your Rails app in parallel Git worktrees with separate databases, sessions and local URLs. Each checkout gets its own Redis namespaces and Active Job queue names.">
+  <meta name="description" content="Run the same Rails app in parallel Git worktrees. Sign in as different users in two tabs and run migrations and tests against separate databases.">
   <meta name="theme-color" content="#faf8f1">
   <link rel="canonical" href="https://www.justinko.dev/railtree/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://www.justinko.dev/railtree/">
   <meta property="og:title" content="Railtree — Full isolation for every Rails worktree">
-  <meta property="og:description" content="Run your Rails app side by side in Git worktrees with independent databases, sessions and URLs.">
+  <meta property="og:description" content="Run the same Rails app in parallel Git worktrees. Sign in as different users in two tabs and run migrations and tests against separate databases.">
   <meta property="og:image" content="https://www.justinko.dev/railtree/preview.png">
   <meta property="og:image:alt" content="Railtree. Full isolation for every Rails worktree. A red train crossing the mountains.">
   <meta name="twitter:card" content="summary_large_image">
@@ -42,11 +42,12 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
+        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.0.0">Railtree 1.0 is stable <svg aria-hidden="true"><use href="#external"/></svg></a>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
-        <p>Railtree gives each Git worktree its own databases, session cookies, local URL, Redis cache namespace, Action Cable channels and job queues.</p>
+        <p>Run two copies of your Rails app side by side. Sign in as a shopper in one tab and an admin in another. Run migrations while a coding agent runs tests on a separate database.</p>
         <div class="actions">
           <a class="primary" href="#quick-start">Get started <svg aria-hidden="true"><use href="#arrow"/></svg></a>
-          <div class="snippet gem"><code>gem "railtree"</code></div>
+          <a class="text-link" href="#isolation">See how it works</a>
         </div>
       </div>
       <img class="train" src="streamliner.webp" alt="" width="1536" height="1024" fetchpriority="high">
@@ -55,7 +56,7 @@
     <section id="isolation" aria-labelledby="isolation-title">
       <div class="section-heading">
         <h2 id="isolation-title">One app. Three worktrees.</h2>
-        <p>Pick a worktree to see what changes.</p>
+        <p>Pick a worktree to compare URLs, ports and data.</p>
       </div>
       <div class="explorer">
         <div class="map">
@@ -82,12 +83,16 @@
               <dd id="postgres">shop_checkout_1d38a909_development</dd>
             </div>
             <div>
-              <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Redis</dt>
-              <dd id="redis">shop_checkout_1d38a909_development:*</dd>
+              <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Redis cache</dt>
+              <dd id="redis">shop_checkout_1d38a909<wbr>_development:*</dd>
             </div>
             <div>
-              <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>Portless</dt>
-              <dd id="portless">http://checkout-1d38a909.shop.localhost:1355</dd>
+              <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>Rails URL</dt>
+              <dd id="rails-url">http://checkout-1d38a909<wbr>.shop.localhost:22553</dd>
+            </div>
+            <div>
+              <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-13h-8z"/></svg>Vite port</dt>
+              <dd id="vite-port">27879</dd>
             </div>
             <div>
               <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2A10 10 0 1 0 22 12a5 5 0 0 1-5-5 5 5 0 0 1-4-5Z"/><path stroke-width="3" d="M8 9h.01M14 15h.01M8 16h.01"/></svg>Session cookie</dt>
@@ -95,19 +100,19 @@
             </div>
             <div>
               <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.5M7 17h.5"/></svg>Job queue</dt>
-              <dd id="queue">shop_checkout_1d38a909_development_default</dd>
+              <dd id="queue">shop_checkout_1d38a909<wbr>_development_default</dd>
             </div>
           </dl>
         </div>
       </div>
       <div class="explanation">
         <div>
-          <h3>Built into Railtree</h3>
-          <p>Run migrations and tests in one worktree without touching another’s data. With PostgreSQL, you can <a href="#postgresql-cloning">start with a copy of your development data</a>. Each checkout gets its own local port and Rails session cookie, so you can sign in as different users in two tabs.</p>
+          <h3>Isolated by default</h3>
+          <p>Each linked worktree gets its own localhost subdomain, port, Rails session cookie and databases. You can <a href="#postgresql-cloning">clone your PostgreSQL data</a> and change a sample order without changing the original.</p>
         </div>
         <div>
-          <h3>Configured in this example</h3>
-          <p>This example uses <a href="#portless-setup">Portless</a> for local URLs. Railtree prefixes job queues by default. <a href="#namespaces">Configure each worker</a> to listen to its checkout’s queues.</p>
+          <h3>What you configure</h3>
+          <p>This shop also runs Vite. <a href="#service-ports">Add Vite as a service</a> and tell it to use the port Railtree assigns. Railtree prefixes Active Job queue names automatically. <a href="#namespaces">Point each worker</a> at its checkout’s queues.</p>
         </div>
       </div>
     </section>
@@ -116,6 +121,7 @@
       <div>
         <h2>Quick start</h2>
         <p>Requires Ruby 3.3+, Rails 8.0+, and Git.</p>
+        <p>Upgrading from 0.x? Follow the <a href="https://github.com/justinko/railtree/releases/tag/v1.0.0">1.0 upgrade steps</a> before starting a worktree. Replace <code>bin/worktree</code> and move your settings to <code>config/railtree.yml</code>. Railtree ignores the old <code>config/worktree.yml</code>, so a worktree could connect to the main databases.</p>
         <a class="text-link" href="https://github.com/justinko/railtree#configuration">Configuration guide <svg aria-hidden="true"><use href="#external"/></svg></a>
       </div>
       <div class="instructions">
@@ -125,7 +131,7 @@
         <p>Install the gem and run the generator from the main checkout.</p>
         <pre class="snippet"><code>bundle install
 bin/rails generate railtree:install</code></pre>
-        <p id="portless-setup">Each linked worktree gets a distinct localhost hostname. Prefer a proxy? <a href="https://github.com/justinko/railtree#optional-integrations">Install Portless</a> and add <code>--portless</code> to the generator command on first install. For an existing setup, set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
+        <p id="portless-setup">Local URLs work without a proxy. To use <a href="https://github.com/justinko/railtree#optional-integrations">Portless</a>, add <code>--portless</code> on first install or set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
 
         <h3>2. Commit the setup</h3>
         <p>Include the generated files so new worktrees have them.</p>
@@ -133,16 +139,27 @@ bin/rails generate railtree:install</code></pre>
 git commit -m "Set up Railtree"</code></pre>
 
         <h3>3. Start a worktree</h3>
+        <p>If your app runs separate job workers, <a href="#namespaces">configure their queues</a> before starting them. You can also <a href="#doctor">check isolation before launch</a>.</p>
         <pre class="snippet"><code>git worktree add -b checkout ../checkout
 cd ../checkout
 bin/worktree</code></pre>
         <p>Railtree prepares the databases, prints the URL, and runs your existing <code>bin/dev</code> or falls back to <code>bin/rails server</code>. Your launcher needs to honor <code>PORT</code>.</p>
 
+        <h3 id="doctor">Check isolation before launch</h3>
+        <p>To inspect a new checkout before starting the server, run these commands in place of <code>bin/worktree</code>.</p>
+        <pre class="snippet"><code>bin/worktree setup
+bin/worktree doctor</code></pre>
+        <p>Doctor checks which databases Rails connects to, whether ports are available and how the app scopes caches and queues. <a href="https://github.com/justinko/railtree#check-isolation">Review any warnings</a>, then run <code>bin/worktree server</code>.</p>
+
+        <h3 id="service-ports">Run Rails and Vite side by side</h3>
+        <p>Add Vite to the <code>server</code> section of <code>config/railtree.yml</code>.</p>
+        <pre class="snippet"><code>server:
+  services: [vite]</code></pre>
+        <p>Railtree passes <code>VITE_PORT</code> to your launcher alongside the Rails port. Configure Vite to listen on <code>VITE_PORT</code> so each worktree can run its own dev server.</p>
+
         <h3 id="namespaces">Connect Redis and job workers</h3>
-        <p>Railtree scopes the Rails Redis cache, Redis-backed Action Cable channels and Active Job queues by app, worktree and environment. Use <code>Railtree.resource_namespace</code> for your own Redis keys.</p>
-        <p>For background jobs, configure workers to subscribe to <code>Railtree.queue_name(:default)</code> and any other queues you use.</p>
-        <pre class="snippet"><code>bin/worktree doctor</code></pre>
-        <p>Check resolved settings before starting your servers. <a href="https://github.com/justinko/railtree#check-isolation">Review warnings</a> about shared storage, worker subscriptions and custom adapters.</p>
+        <p>Railtree scopes the Rails Redis cache, Redis-backed Action Cable channels and Active Job queues by app, worktree and environment. Use <code>Railtree.namespace("cart")</code> for your own Redis keys.</p>
+        <p>Configure workers to subscribe to <code>Railtree.queue_name(:default)</code> and any other queues you use. Railtree can’t verify which workers are listening.</p>
       </div>
     </section>
 
@@ -212,7 +229,7 @@ bin/worktree</code></pre>
         <details>
           <summary>Can I use a scratch database for one command?</summary>
           <p>In a linked worktree, run <code>DATABASE_URL=postgresql://localhost/scratch bin/worktree exec console</code>. To use <code>bin/rails console</code>, <code>runner</code>, or <code>dbconsole</code> directly, <a href="https://github.com/justinko/railtree#use-native-rails-commands">list the allowed roles in <code>database.url_overrides</code></a>. Supply URLs inline and use read-only credentials for reporting.</p>
-          <p>For a <a href="https://github.com/justinko/railtree#use-another-database-for-a-development-server">development server</a>, set <code>database.server_url_overrides: [primary]</code> separately. Run <code>DATABASE_URL=postgresql://localhost/scratch bin/rails server</code> or use a launcher that boots Rails from <code>config.ru</code>. Requests can write to that database.</p>
+          <p>In Railtree 1.0.0, these overrides don’t apply to development servers.</p>
         </details>
         <details>
           <summary>Do I have to change my Rails configuration?</summary>
