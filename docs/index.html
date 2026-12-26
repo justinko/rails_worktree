@@ -42,7 +42,7 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
-        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.1.0">Railtree 1.1 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.2.0">Railtree 1.2 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
         <p>Run two copies of your Rails app side by side. Sign in as a shopper in one tab and an admin in another. Run migrations while a coding agent runs tests on a separate database.</p>
         <div class="actions">
@@ -132,6 +132,7 @@
         <pre class="snippet"><code>bundle install
 bin/rails generate railtree:install</code></pre>
         <p id="portless-setup">Local URLs work without a proxy. To use <a href="https://github.com/justinko/railtree#optional-integrations">Portless</a>, add <code>--portless</code> on first install or set <code>server.portless: true</code> in <code>config/railtree.yml</code>.</p>
+        <p>With Portless enabled, set <a href="https://github.com/justinko/railtree#choose-a-portless-service-name"><code>server.service_name: 123app</code></a> to use <code>123app.localhost</code> without renaming your databases. Linked worktrees keep their checkout prefix.</p>
 
         <h3>2. Commit the setup</h3>
         <p>Include the generated files so new worktrees have them.</p>
