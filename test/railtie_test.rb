@@ -54,6 +54,28 @@ class RailtieTest < Minitest::Test
     assert_includes result.fetch("hosts"), "review.example.test"
   end
 
+  def test_custom_portless_name_changes_the_host_and_preserves_checkout_resources
+    original = boot(@linked)
+    File.write(File.join(@linked, "config/railtree.yml"), <<~YAML)
+      name: app
+      server:
+        portless: true
+        service_name: 123app
+    YAML
+    name = "#{original.fetch("worktree").tr("_", "-")}.123app"
+    url = "https://#{name}.test:8443"
+    result = boot(@linked, "PORTLESS_URL" => url, "CHECK_HOST" => "1")
+
+    assert_equal name, result.fetch("service_name")
+    assert_equal url, result.fetch("app_url")
+    assert_equal "#{name}.test", result.dig("route_url_options", "host")
+    assert_equal result.fetch("route_url_options"), result.fetch("mailer_url_options")
+    assert_equal "pass", result.fetch("hostname_check")
+    %w[development test cookie session_key namespace worktree].each do |key|
+      assert_equal original.fetch(key), result.fetch(key)
+    end
+  end
+
   def test_test_environment_isolates_databases_and_namespaces_without_renaming_cookies
     identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "RAILS_ENV" => "test")
@@ -268,8 +290,15 @@ class RailtieTest < Minitest::Test
           raise "Loaded pg for SQLite" if defined?(PG)
         end
 
+        if ENV["CHECK_HOST"]
+          require "railtree/doctor"
+          hostname = Railtree::Doctor.runtime.find { |item| item["check"] == "hostname" }
+        end
         configurations = ActiveRecord::Base.configurations
         puts JSON.generate(
+          "service_name" => (Railtree.service_name if hostname),
+          "app_url" => (Railtree.app_url.to_s if hostname),
+          "hostname_check" => hostname&.fetch("status"),
           "development" => configurations.configs_for(env_name: "development").to_h { |c| [ c.name, c.database ] },
           "test" => configurations.configs_for(env_name: "test").first.database,
           "profile" => (OAuth::Profile.name if ENV["CHECK_AUTOLOAD"]),

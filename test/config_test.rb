@@ -9,6 +9,7 @@ class ConfigTest < Minitest::Test
     assert_equal "worktree", config.server.hostname
     assert_equal true, config.server.worktree_hostname?
     assert_equal false, config.server.portless?
+    assert_nil config.server.service_name
     assert_equal [ 10_000, 29_999 ], config.server.port_range
     assert_nil config.server.command
     assert_equal [], config.server.services
@@ -37,6 +38,48 @@ class ConfigTest < Minitest::Test
     tree = Railtree::GitWorktree.new(@linked)
     config = Railtree::Config.new("name" => "shop", "server" => { "hostname" => "localhost" })
     assert_equal "localhost", URI(config.url(tree)).host
+  end
+
+  def test_portless_service_name_is_independent_of_the_app_name
+    tree = Railtree::GitWorktree.new(@main)
+    server = { "portless" => true, "services" => [ "vite" ] }
+    config = Railtree::Config.new("name" => "book_shop", "server" => server)
+    assert_equal "book-shop", config.service_name(tree)
+    %w[1 123 123app 123-app api.123app].each do |name|
+      custom = Railtree::Config.new("name" => "book_shop", "server" => server.merge("service_name" => name))
+      assert_equal name, custom.service_name(tree)
+      assert_equal config.service_ports(tree, environment: {}), custom.service_ports(tree, environment: {})
+    end
+
+    server["service_name"] = "123app"
+    assert_equal "123app", Railtree::Config.new("name" => "shop_", "server" => server).service_name(tree)
+    assert_raises(Railtree::Error) { Railtree::Config.new("name" => "shop_") }
+    assert_raises(Railtree::Error) { Railtree::Config.new("name" => "123app", "server" => server) }
+  end
+
+  def test_portless_service_name_limits_each_normalized_label_to_63_characters
+    label = "a" * 63
+    server = { "portless" => true, "service_name" => "https://api.#{label}.shop.localhost/orders" }
+    config = Railtree::Config.new("name" => "shop", "server" => server)
+    assert_equal "api.#{label}.shop", config.server.service_name
+
+    server["service_name"] = "a" * 64
+    error = assert_raises(Railtree::Error) { Railtree::Config.new("name" => "shop", "server" => server) }
+    assert_includes error.message, "server.service_name"
+    assert_includes error.message, "63 characters"
+  end
+
+  def test_invalid_portless_service_names
+    [ nil, false, 123, [], "", " ", "https:///path", "a_b", "a b", "-a", "a-", ".a", "a.", "a..b", "a:80" ].each do |value|
+      error = assert_raises(Railtree::Error) do
+        Railtree::Config.new("name" => "shop", "server" => { "portless" => true, "service_name" => value })
+      end
+      assert_includes error.message, "server.service_name"
+    end
+    error = assert_raises(Railtree::Error) do
+      Railtree::Config.new("name" => "shop", "server" => { "service_name" => "123app" })
+    end
+    assert_includes error.message, "server.service_name requires server.portless: true"
   end
 
   def test_database_url_overrides_require_a_list_of_role_names

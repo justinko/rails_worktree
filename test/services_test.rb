@@ -14,6 +14,11 @@ class ServicesTest < Minitest::Test
     end
   end
 
+  def test_portless_service_name_does_not_change_cache_queue_or_cable_namespaces
+    original = inspect_app(@linked, "shop", "development")
+    assert_equal original, inspect_app(@linked, "shop", "development", service_name: "123app")
+  end
+
   def test_initializer_queue_settings_keep_workers_and_producers_scoped
     [@main, @linked].each do |dir|
       FileUtils.mkdir_p(File.join(dir, "config/initializers"))
@@ -76,9 +81,10 @@ class ServicesTest < Minitest::Test
   end
 
   private
-    def inspect_app(dir, name, env, isolation = nil, eager_load: false, early_jobs: false, implicit_redis: false)
+    def inspect_app(dir, name, env, isolation = nil, eager_load: false, early_jobs: false, implicit_redis: false, service_name: nil)
       FileUtils.mkdir_p(File.join(dir, "config"))
       settings = { "name" => name }
+      settings["server"] = { "portless" => true, "service_name" => service_name } if service_name
       settings["isolation"] = isolation if isolation
       File.write(File.join(dir, Railtree::Config::FILE), settings.to_yaml)
       adapter = implicit_redis ? "url: redis://localhost:6379" : "adapter: redis"
@@ -129,6 +135,7 @@ class ServicesTest < Minitest::Test
         puts JSON.generate(result)
       APP
       output, status = Open3.capture2e({ "RAILS_ENV" => env, "SECRET_KEY_BASE" => "example",
+        "PORTLESS_URL" => ("https://#{service_name}.localhost" if service_name),
         "EAGER_LOAD" => (eager_load ? "1" : "0"), "EARLY_JOBS" => (early_jobs ? "1" : "0") },
         RbConfig.ruby, "-I", LIB, "-rbundler/setup", "-e", script, chdir: dir)
       assert status.success?, output
