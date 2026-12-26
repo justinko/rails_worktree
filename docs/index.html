@@ -42,7 +42,7 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
-        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.0.0">Railtree 1.0 is stable <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.1.0">Railtree 1.1 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
         <p>Run two copies of your Rails app side by side. Sign in as a shopper in one tab and an admin in another. Run migrations while a coding agent runs tests on a separate database.</p>
         <div class="actions">
@@ -229,7 +229,7 @@ bin/worktree doctor</code></pre>
         <details>
           <summary>Can I use a scratch database for one command?</summary>
           <p>In a linked worktree, run <code>DATABASE_URL=postgresql://localhost/scratch bin/worktree exec console</code>. To use <code>bin/rails console</code>, <code>runner</code>, or <code>dbconsole</code> directly, <a href="https://github.com/justinko/railtree#use-native-rails-commands">list the allowed roles in <code>database.url_overrides</code></a>. Supply URLs inline and use read-only credentials for reporting.</p>
-          <p>In Railtree 1.0.0, these overrides don’t apply to development servers.</p>
+          <p>Starting in Railtree 1.1, you can <a href="https://github.com/justinko/railtree#use-another-database-for-a-development-server">run a development server against a scratch database</a>. List the allowed roles separately in <code>database.server_url_overrides</code>. Requests can write to the selected database.</p>
         </details>
         <details>
           <summary>Do I have to change my Rails configuration?</summary>
